@@ -118,6 +118,13 @@ const commandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('video.audio'), displayId: z.string().max(200).nullable() }),
   z.object({ type: z.literal('identify') }),
   z.object({ type: z.literal('wall.rename'), name: str(80) }),
+  z.object({ type: z.literal('calibrate'), round: num.int().min(0).max(20).nullable() }),
+  z.object({
+    type: z.literal('layout.apply'),
+    displays: z
+      .array(z.object({ id: z.string().max(200), x: num, y: num, w: num.positive().max(100000), h: num.positive().max(100000) }))
+      .max(200),
+  }),
 ]);
 
 export const clientMessageSchema = z.union([helloSchema, commandSchema]);

@@ -10,9 +10,10 @@ import { LayoutEditor, type Selection } from './LayoutEditor';
 import { Inspector } from './Inspector';
 import { ContentPanel } from './ContentPanel';
 import { ConnectPanel } from './ConnectPanel';
+import { CalibratePanel } from './CalibratePanel';
 import { Logo } from './Home';
 
-type Tab = 'content' | 'screen' | 'connect';
+type Tab = 'content' | 'screen' | 'calibrate' | 'connect';
 
 export function Control({ code }: { code: string }) {
   const sess = useSession();
@@ -112,6 +113,9 @@ function ControlPanel({ code }: { code: string }) {
             <button className={tab === 'screen' ? 'active' : ''} onClick={() => setTab('screen')}>
               Monitor
             </button>
+            <button className={tab === 'calibrate' ? 'active' : ''} onClick={() => setTab('calibrate')}>
+              Calibrate
+            </button>
             <button className={tab === 'connect' ? 'active' : ''} onClick={() => setTab('connect')}>
               Add screens
             </button>
@@ -119,6 +123,7 @@ function ControlPanel({ code }: { code: string }) {
           <div className="tab-body">
             {tab === 'content' && <ContentPanel state={state} send={send} clock={clock} code={code} info={info} />}
             {tab === 'screen' && <Inspector state={state} send={send} selected={selected} onSelect={setSelected} />}
+            {tab === 'calibrate' && <CalibratePanel state={state} send={send} />}
             {tab === 'connect' && <ConnectPanel code={code} info={info} />}
           </div>
         </aside>

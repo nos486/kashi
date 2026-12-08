@@ -2,7 +2,7 @@
  * A screen: one browser window on one monitor, showing its slice of the wall.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { viewRect, type Viewport } from '@kashi/core';
+import { calColorCss, calibrationAssignment, viewRect, type Viewport, type WallState } from '@kashi/core';
 import { api, HttpError, nodeId } from '../api';
 import { useWall } from '../useWall';
 import { Stage } from '../stage/Stage';
@@ -144,6 +144,8 @@ export function Screen({ code }: { code: string }) {
         </div>
       )}
 
+      {state.calibration && <CalibrationFill state={state} displayId={display.id} />}
+
       {status !== 'open' && <div className="conn-lost">Reconnecting…</div>}
 
       {!started && (
@@ -173,11 +175,17 @@ export function Screen({ code }: { code: string }) {
         </div>
       )}
 
-      {started && !fullscreen && (
+      {started && !fullscreen && !state.calibration && (
         <button className="fs-hint" onClick={() => goFullscreen()}>
           Not fullscreen · click to fix
         </button>
       )}
     </div>
   );
+}
+
+/** Solid colour for the camera calibration photo (black if this screen is not in the current photo). */
+function CalibrationFill({ state, displayId }: { state: WallState; displayId: string }) {
+  const c = calibrationAssignment(state, state.calibration!.round).get(displayId);
+  return <div className="cal-fill" style={{ background: c === undefined ? '#000' : calColorCss(c) }} />;
 }

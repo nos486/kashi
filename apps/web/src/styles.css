@@ -187,3 +187,11 @@ input[type='range'] { padding: 0; }
 .pattern-grid button { position: relative; font-size: 0.85rem; }
 .pattern-grid button.active { border-color: var(--accent); background: #1c2741; }
 .pattern-grid button.live::after { content: ''; position: absolute; top: 5px; right: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+
+.cal-fill { position: absolute; inset: 0; z-index: 20; }
+.cal-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.cal-list li { display: flex; gap: 8px; align-items: center; }
+.cal-list .swatch { width: 16px; height: 16px; }
+.steps { margin: 0; padding-left: 18px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
+.shot { width: 100%; border-radius: 8px; background: #000; }
+.tabs button { padding: 11px 4px; font-size: 0.88rem; }

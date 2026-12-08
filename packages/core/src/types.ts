@@ -145,6 +145,8 @@ export interface WallState {
   nodes: Record<string, WallNode>;
   displays: Record<string, Display>;
   scene: Scene;
+  /** Set while the screens show calibration colours for a camera photo. */
+  calibration?: { round: number } | null;
   /** Incremented on every change. */
   rev: number;
 }
