@@ -2,7 +2,8 @@
 
 The online version has two parts:
 
-- **Worker** (`apps/server-cf`): API and WebSockets. Each wall is one Durable Object, named by its code.
+- **Worker** (`apps/server-cf`): API and WebSockets. Each wall is one Durable Object, named by its code. One more
+  Durable Object (`Registry`) keeps the admin account and the list of walls.
 - **Pages** (`apps/web`): the static web app, built with the Worker's URL baked in.
 
 Both fit the Cloudflare free plan (Durable Objects use the SQLite backend, which the free plan supports).
@@ -31,6 +32,12 @@ npx wrangler r2 bucket create kashi-media
 ```
 
 then uncomment the `r2_buckets` block in `wrangler.jsonc` and deploy again.
+
+### Admin login
+
+The first request creates the admin account `admin` / `admin`; log in on the Pages site and change it under
+**Account settings**. To start with other credentials, add `KASHI_ADMIN_USER` and `KASHI_ADMIN_PASSWORD` as Worker
+secrets (`npx wrangler secret put KASHI_ADMIN_PASSWORD`) before the first login.
 
 ## 2. Pages
 

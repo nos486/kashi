@@ -20,6 +20,8 @@ export type Role = 'pending' | 'screen' | 'control';
 export interface ConnMeta {
   role: Role;
   displayId?: string;
+  /** Set by the server when the socket was opened with a valid admin session. */
+  admin?: boolean;
 }
 
 export interface Conn {
@@ -109,10 +111,10 @@ export class Room {
     }
     if (msg.type === 'hello') {
       if (msg.role === 'control') {
-        if (msg.token !== this.wall.ownerToken) {
-          return this.host.send(conn, { type: 'error', message: 'Wrong owner token', fatal: true });
+        if (!conn.meta.admin && msg.token !== this.wall.ownerToken) {
+          return this.host.send(conn, { type: 'error', message: 'Please log in to control this wall', fatal: true });
         }
-        conn.meta = { role: 'control' };
+        conn.meta = { role: 'control', admin: conn.meta.admin };
         this.host.setMeta(conn, conn.meta);
         return this.host.send(conn, { type: 'welcome', role: 'control', serverTime: now, state: this.state });
       }
@@ -120,7 +122,7 @@ export class Room {
       if (!displayId) {
         return this.host.send(conn, { type: 'error', message: `This wall already has ${MAX_DISPLAYS} screens`, fatal: true });
       }
-      conn.meta = { role: 'screen', displayId };
+      conn.meta = { role: 'screen', displayId, admin: conn.meta.admin };
       this.host.setMeta(conn, conn.meta);
       this.host.send(conn, { type: 'welcome', role: 'screen', displayId, serverTime: now, state: this.state });
       this.refreshOnline();

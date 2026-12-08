@@ -29,13 +29,25 @@ around it, so both behave the same.
 
 ## Using it
 
-1. Start the server (see below) and open `http://<server-ip>:8080` on the PC you control from. Create a wall.
+1. Start the server (see below) and open `http://<server-ip>:8080` on the PC you control from. Log in as the admin
+   (default **admin / admin**, change it right away under **Account settings**) and create a wall.
 2. On every monitor of every PC, open the join link (or the home page and type the code) in **Chrome or Edge** and click
    **Start fullscreen**. On a PC with several monitors, **Open on all monitors** opens a window on each one.
 3. In the control panel, drag the PC groups next to each other. Enter each monitor's diagonal (inches) or size (mm) and
    bezel for a perfect fit. **Identify screens** shows each monitor's name on the real screen, and the **Test pattern**
    shows straight lines across the wall that reveal layout errors.
 4. Pick content: balls demo, text (static or ticker), image, video, clock.
+
+Walls are saved on the server. The dashboard lists them; **Delete** removes a wall for good, together with its uploaded
+files, and disconnects its screens.
+
+### Login
+
+Creating, controlling, listing and deleting walls need the admin login. Screens only need the wall code, so you do not
+have to log in on every monitor. There is one admin account per server; the first start creates `admin` / `admin`
+(or the values of `KASHI_ADMIN_USER` / `KASHI_ADMIN_PASSWORD`). Passwords are stored as PBKDF2 hashes. Changing the
+password logs out every other device. Forgot it? On the LAN server delete `DATA_DIR/auth.json` and restart; it is
+created again with the default (or the environment values).
 
 A window that is not fullscreen shows only the part of the wall that is behind it, and the panel warns about it.
 
@@ -101,10 +113,11 @@ Without Compose: `docker run -d -p 8080:8080 -v kashi-data:/data ghcr.io/nos486/
 | --------------- | -------------- | ----------------------------------------------- |
 | `PORT`          | `8080`         | HTTP / WebSocket port                           |
 | `HOST`          | `0.0.0.0`      | Listen address                                  |
-| `DATA_DIR`      | `./data`       | Walls (`walls/*.json`) and uploads (`media/`)   |
+| `DATA_DIR`      | `./data`       | Walls (`walls/*.json`), uploads (`media/`), admin account (`auth.json`) |
 | `WEB_DIR`       | auto           | Built web app to serve                          |
 | `MAX_UPLOAD_MB` | `2048`         | Upload size limit                               |
 | `PUBLIC_URL`    | auto (LAN IPs) | Address shown in join links / QR code           |
+| `KASHI_ADMIN_USER` / `KASHI_ADMIN_PASSWORD` | `admin` / `admin` | Admin account created on first start |
 
 ## Online version (Cloudflare)
 

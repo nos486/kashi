@@ -78,7 +78,7 @@ const helloSchema = z.discriminatedUnion('role', [
     displayKey: z.string().min(1).max(64),
     viewport: viewportSchema,
   }),
-  z.object({ type: z.literal('hello'), role: z.literal('control'), token: z.string().max(200) }),
+  z.object({ type: z.literal('hello'), role: z.literal('control'), token: z.string().max(200).optional() }),
 ]);
 
 const commandSchema = z.discriminatedUnion('type', [

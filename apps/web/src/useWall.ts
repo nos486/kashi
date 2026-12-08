@@ -20,7 +20,7 @@ export interface WallConnection {
  * clock in sync with the server and exposes the latest wall state.
  * `hello` is called on every (re)connect to build the first message.
  */
-export function useWall(code: string, hello: () => ClientMessage | null): WallConnection {
+export function useWall(code: string, hello: () => ClientMessage | null, opts: { admin?: boolean } = {}): WallConnection {
   const [state, setState] = useState<WallState | null>(null);
   const [status, setStatus] = useState<ConnStatus>('connecting');
   const [error, setError] = useState<string | null>(null);
@@ -41,7 +41,7 @@ export function useWall(code: string, hello: () => ClientMessage | null): WallCo
     const connect = () => {
       if (stopped) return;
       setStatus('connecting');
-      const ws = new WebSocket(wsUrl(code));
+      const ws = new WebSocket(wsUrl(code, opts.admin));
       wsRef.current = ws;
       const ping = () => ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify({ type: 'ping', t0: Date.now() }));
 
@@ -75,6 +75,7 @@ export function useWall(code: string, hello: () => ClientMessage | null): WallCo
             break;
           case 'error':
             setError(msg.message);
+            if (msg.fatal) setState(null);
             if (msg.fatal) {
               setFatal(true);
               stopped = true;
@@ -101,7 +102,7 @@ export function useWall(code: string, hello: () => ClientMessage | null): WallCo
       timers.forEach((t) => (clearTimeout(t), clearInterval(t)));
       wsRef.current?.close();
     };
-  }, [code, clock]);
+  }, [code, clock, opts.admin]);
 
   const send = useCallback((msg: ClientMessage) => {
     const ws = wsRef.current;

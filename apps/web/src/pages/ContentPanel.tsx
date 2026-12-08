@@ -7,7 +7,6 @@ interface Props {
   send: (m: ClientMessage) => void;
   clock: ClockSync;
   code: string;
-  token: string;
   info: ServerInfo | null;
 }
 
@@ -21,7 +20,7 @@ const KINDS: { kind: SceneKind; label: string; icon: string }[] = [
   { kind: 'blank', label: 'Blank', icon: '□' },
 ];
 
-export function ContentPanel({ state, send, clock, code, token, info }: Props) {
+export function ContentPanel({ state, send, clock, code, info }: Props) {
   const [kind, setKind] = useState<SceneKind>(state.scene.kind);
   const show = (scene: SceneInput) => send({ type: 'scene.set', scene });
   const current = state.scene;
@@ -39,8 +38,8 @@ export function ContentPanel({ state, send, clock, code, token, info }: Props) {
 
       {kind === 'balls' && <BallsForm show={show} initial={current.kind === 'balls' ? current : undefined} />}
       {kind === 'text' && <TextForm show={show} initial={current.kind === 'text' ? current : undefined} />}
-      {kind === 'image' && <MediaForm kind="image" show={show} code={code} token={token} info={info} />}
-      {kind === 'video' && <MediaForm kind="video" show={show} code={code} token={token} info={info} />}
+      {kind === 'image' && <MediaForm kind="image" show={show} code={code} info={info} />}
+      {kind === 'video' && <MediaForm kind="video" show={show} code={code} info={info} />}
       {kind === 'clock' && <ClockForm show={show} />}
       {kind === 'testpattern' && (
         <div className="form">
@@ -115,7 +114,7 @@ function ClockForm({ show }: { show: (s: SceneInput) => void }) {
   );
 }
 
-function MediaForm({ kind, show, code, token, info }: { kind: 'image' | 'video'; show: (s: SceneInput) => void; code: string; token: string; info: ServerInfo | null }) {
+function MediaForm({ kind, show, code, info }: { kind: 'image' | 'video'; show: (s: SceneInput) => void; code: string; info: ServerInfo | null }) {
   const [url, setUrl] = useState('');
   const [fit, setFit] = useState<Fit>('cover');
   const [loop, setLoop] = useState(true);
@@ -129,7 +128,7 @@ function MediaForm({ kind, show, code, token, info }: { kind: 'image' | 'video';
     setError(null);
     setProgress(0);
     try {
-      const res = await api.upload(code, token, file, setProgress);
+      const res = await api.upload(code, file, setProgress);
       setUrl(res.url);
       showSrc(res.url);
     } catch (e) {

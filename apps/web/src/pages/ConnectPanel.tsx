@@ -3,13 +3,12 @@ import QRCode from 'qrcode';
 import type { ServerInfo } from '../api';
 
 /** How to get more screens (and other control devices) onto this wall. */
-export function ConnectPanel({ code, token, info }: { code: string; token: string; info: ServerInfo | null }) {
+export function ConnectPanel({ code, info }: { code: string; info: ServerInfo | null }) {
   const origin = window.location.origin;
   const isLocal = /^(localhost|127\.|\[::1\])/.test(window.location.hostname);
   // When the panel is opened on the server PC itself (localhost), other PCs need the LAN address.
   const bases = isLocal && info?.lanUrls.length ? info.lanUrls : [origin];
   const joinUrl = `${bases[0]}/w/${code}/screen`;
-  const controlUrl = `${bases[0]}/w/${code}/control#t=${encodeURIComponent(token)}`;
 
   return (
     <div className="panel">
@@ -35,8 +34,9 @@ export function ConnectPanel({ code, token, info }: { code: string; token: strin
   "${joinUrl}?kiosk&node=pc1&d=2"`}</pre>
 
       <h4>Control from another device</h4>
-      <p className="muted small">This link includes the owner key. Anyone with it can control the wall.</p>
-      <CopyLine text={controlUrl} secret />
+      <p className="muted small">
+        Open <code>{bases[0]}</code> on a phone or another PC and log in with the admin account.
+      </p>
     </div>
   );
 }
