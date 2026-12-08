@@ -497,6 +497,7 @@ function MediaForm({ cta, kind, show, code, info }: { cta: string; kind: 'image'
   const [fit, setFit] = useState<Fit>('cover');
   const [loop, setLoop] = useState(true);
   const [progress, setProgress] = useState<number | null>(null);
+  const [dragging, setDragging] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const showSrc = (src: string) =>
@@ -524,9 +525,19 @@ function MediaForm({ cta, kind, show, code, info }: { cta: string; kind: 'image'
           : 'Every screen plays the same file and shows its part; playback follows the shared clock.'}
       </p>
       {info?.uploads !== false ? (
-        <label className="file">
+        <label
+          className={`file ${dragging ? 'dragging' : ''}`}
+          onDragOver={(e) => (e.preventDefault(), setDragging(true))}
+          onDragLeave={() => setDragging(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragging(false);
+            const f = e.dataTransfer.files?.[0];
+            if (f && progress === null) upload(f);
+          }}
+        >
           <input type="file" accept={`${kind}/*`} disabled={progress !== null} onChange={(e) => e.target.files?.[0] && upload(e.target.files[0])} />
-          <span>{progress !== null ? `Uploading ${Math.round(progress * 100)}%` : `Upload ${kind}…`}</span>
+          <span>{progress !== null ? `Uploading ${Math.round(progress * 100)}%` : `Upload ${kind} from this computer (or drop it here)…`}</span>
         </label>
       ) : (
         <p className="muted small">Uploads are not enabled on this server; use a URL.</p>

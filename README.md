@@ -49,7 +49,7 @@ can span several monitors. Each zone has its own content; the whole-wall content
 - **Web page**: every screen loads the URL itself at the same virtual page width and shows its part. Many sites
   (Google, YouTube, banks, anything behind a login) forbid being embedded and stay blank; use live share for those.
 - **Live share**: share a browser tab, a window or a whole screen from the control panel's computer (WebRTC). You log
-  in to sites on your own computer; the screens only receive the picture. Several shares can run at once, each in its
+  in to sites on your own computer; the screens only receive the picture. When a screen cannot get a direct connection (firewall, blocked UDP, NAT), it receives the picture through the server instead (about 8 frames per second), automatically. Several shares can run at once, each in its
   own zone. On a LAN the video goes directly from your computer to the screens, without internet and without a STUN
   server. Browsers only allow sharing on a secure page, so open the control panel either over **https** (set
   `TLS_CERT` / `TLS_KEY`), or as `http://localhost:8080` on the server machine, or start that Chrome with

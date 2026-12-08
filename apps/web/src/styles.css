@@ -226,3 +226,4 @@ input[type='range'] { padding: 0; }
 .preset-list b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .share-badge { position: absolute; right: 6px; bottom: 6px; font-size: 11px; color: #fff; background: rgba(0,0,0,.45); padding: 1px 6px; border-radius: 6px; opacity: .6; }
 .warn-box { border: 1px solid var(--warn); background: rgba(241,196,15,.08); border-radius: 8px; padding: 8px 10px; font-size: .88rem; display: flex; flex-direction: column; gap: 6px; }
+.file.dragging { outline: 2px dashed var(--accent); }
