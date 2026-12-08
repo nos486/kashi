@@ -79,7 +79,18 @@ export function Inspector({ state, send, selected, onSelect }: Props) {
           <NumberField value={round(d.h)} onCommit={(v) => v && upd({ h: v, diagonalIn: null, manual: true })} />
         </div>
         <label>Bezel (mm)</label>
-        <NumberField value={d.bezel} onCommit={(v) => upd({ bezel: v ?? 0 })} />
+        <div className="pair">
+          <NumberField value={d.bezel} onCommit={(v) => upd({ bezel: v ?? 0 })} />
+          <button
+            type="button"
+            title="Use this bezel for every monitor"
+            onClick={() =>
+              displays.filter((x) => x.id !== d.id && x.bezel !== d.bezel).forEach((x) => send({ type: 'display.update', displayId: x.id, patch: { bezel: d.bezel } }))
+            }
+          >
+            All
+          </button>
+        </div>
         <label>Position in PC (mm)</label>
         <div className="pair">
           <NumberField value={round(d.x)} onCommit={(v) => upd({ x: v ?? 0, manual: true })} />
@@ -88,7 +99,7 @@ export function Inspector({ state, send, selected, onSelect }: Props) {
       </div>
       <p className="muted small">
         Enter the diagonal of the visible picture (or measure width and height with a ruler). The bezel is the frame
-        thickness; snapping keeps that gap so lines continue straight behind it.
+        thickness: neighbours move away to make room for it, so lines continue straight behind the frames.
       </p>
 
       <h4>PC</h4>

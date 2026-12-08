@@ -118,7 +118,7 @@ input[type='range'] { padding: 0; }
 .mon { cursor: grab; }
 .mon:active { cursor: grabbing; }
 .mon .active { fill: rgba(255,255,255,0.02); }
-.mon .bezel { fill: #05070a; stroke: #2a3142; }
+.mon .bezel { fill: rgba(5,7,10,0.9); stroke: #2a3142; }
 .mon .window-area { fill: none; stroke: var(--warn); stroke-dasharray: 4 3; pointer-events: none; }
 .mon.offline { opacity: 0.45; }
 .mon.offline .active { stroke-dasharray: 6 4; }
@@ -182,3 +182,8 @@ input[type='range'] { padding: 0; }
 .field { display: flex; flex-direction: column; gap: 4px; color: var(--muted); font-size: 0.88rem; }
 .ok-text { color: var(--ok); }
 .screen-msg .card { width: min(420px, 100%); text-align: left; }
+
+.pattern-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.pattern-grid button { position: relative; font-size: 0.85rem; }
+.pattern-grid button.active { border-color: var(--accent); background: #1c2741; }
+.pattern-grid button.live::after { content: ''; position: absolute; top: 5px; right: 5px; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }

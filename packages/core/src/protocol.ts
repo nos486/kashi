@@ -4,7 +4,7 @@
  * browser client, so both sides always agree.
  */
 import { z } from 'zod';
-import type { WallState } from './types';
+import { TEST_PATTERNS, type WallState } from './types';
 
 const num = z.number();
 const str = (max = 200) => z.string().max(max);
@@ -59,7 +59,7 @@ export const sceneInputSchema = z.discriminatedUnion('kind', [
     loop: z.boolean().default(true),
     audioDisplayId: z.string().max(200).nullable().default(null),
   }),
-  z.object({ kind: z.literal('testpattern') }),
+  z.object({ kind: z.literal('testpattern'), pattern: z.enum(TEST_PATTERNS).default('grid') }),
   z.object({
     kind: z.literal('clock'),
     color: color.default('#ffffff'),

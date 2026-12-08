@@ -184,7 +184,7 @@ function shade(hex: string, amount: number): string {
 // ---------------------------------------------------------------- test pattern
 
 function TestPatternLayer(props: StageProps & { scene: TestPatternScene }) {
-  const { state, clock, scene } = props;
+  const { state, clock, scene, view } = props;
   const cv = useWorldCanvas(props);
   useFrame(() => {
     const g = cv.begin();
@@ -194,47 +194,182 @@ function TestPatternLayer(props: StageProps & { scene: TestPatternScene }) {
     ctx.fillRect(0, 0, c.width, c.height);
     apply();
     const b = canvasBounds(state);
-    const px = 1 / s;
+    const t = (clock.serverNow() - scene.startedAt) / 1000;
+    const draw = PATTERNS[scene.pattern ?? 'grid'] ?? PATTERNS.grid;
+    draw({ ctx, b, px: 1 / s, t, state, view });
+    if (!props.preview && (scene.pattern ?? 'grid') !== 'colorbars') drawOutlines(ctx, state, s);
+  });
+  return <canvas ref={cv.canvasRef} style={cv.style} className="layer" />;
+}
 
-    // 50 mm grid, with every 500 mm highlighted
+interface PatternCtx {
+  ctx: CanvasRenderingContext2D;
+  /** canvas bounds (mm) */
+  b: Rect;
+  /** one screen pixel in mm */
+  px: number;
+  /** seconds since the pattern started */
+  t: number;
+  state: WallState;
+  view: Rect;
+}
+
+function line(ctx: CanvasRenderingContext2D, x0: number, y0: number, x1: number, y1: number) {
+  ctx.beginPath();
+  ctx.moveTo(x0, y0);
+  ctx.lineTo(x1, y1);
+  ctx.stroke();
+}
+
+/**
+ * Test patterns. All are drawn in canvas millimetres, so a line that is
+ * straight on the wall is straight across monitors only if the layout is right.
+ */
+const PATTERNS: Record<string, (p: PatternCtx) => void> = {
+  /** 50 mm grid, diagonals, a circle and a sweeping bar for timing. */
+  grid({ ctx, b, px, t }) {
     for (let x = Math.ceil(b.x / 50) * 50; x <= b.x + b.w; x += 50) {
       ctx.strokeStyle = x % 500 === 0 ? '#4a5866' : '#26303a';
       ctx.lineWidth = (x % 500 === 0 ? 2 : 1) * px;
-      ctx.beginPath();
-      ctx.moveTo(x, b.y);
-      ctx.lineTo(x, b.y + b.h);
-      ctx.stroke();
+      line(ctx, x, b.y, x, b.y + b.h);
     }
     for (let y = Math.ceil(b.y / 50) * 50; y <= b.y + b.h; y += 50) {
       ctx.strokeStyle = y % 500 === 0 ? '#4a5866' : '#26303a';
       ctx.lineWidth = (y % 500 === 0 ? 2 : 1) * px;
-      ctx.beginPath();
-      ctx.moveTo(b.x, y);
-      ctx.lineTo(b.x + b.w, y);
-      ctx.stroke();
+      line(ctx, b.x, y, b.x + b.w, y);
     }
-    // Diagonals and a circle: straight lines across monitors reveal layout errors.
     ctx.strokeStyle = '#ffcc00';
     ctx.lineWidth = 3 * px;
-    ctx.beginPath();
-    ctx.moveTo(b.x, b.y);
-    ctx.lineTo(b.x + b.w, b.y + b.h);
-    ctx.moveTo(b.x + b.w, b.y);
-    ctx.lineTo(b.x, b.y + b.h);
-    ctx.stroke();
+    line(ctx, b.x, b.y, b.x + b.w, b.y + b.h);
+    line(ctx, b.x + b.w, b.y, b.x, b.y + b.h);
     ctx.strokeStyle = '#00e5ff';
     ctx.beginPath();
     ctx.arc(b.x + b.w / 2, b.y + b.h / 2, Math.min(b.w, b.h) * 0.45, 0, Math.PI * 2);
     ctx.stroke();
-    // A sweeping bar shows timing differences between screens.
-    const t = (clock.serverNow() - scene.startedAt) / 1000;
     const sweep = b.x + ((t * 0.25) % 1) * b.w;
     ctx.fillStyle = 'rgba(255,60,90,0.85)';
     ctx.fillRect(sweep - 10, b.y, 20, b.h);
-    if (!props.preview) drawOutlines(ctx, state, s);
-  });
-  return <canvas ref={cv.canvasRef} style={cv.style} className="layer" />;
-}
+  },
+
+  /** Concentric rings around the wall centre with a crosshair: matches sizes and positions. */
+  crosshair({ ctx, b, px }) {
+    const cx = b.x + b.w / 2;
+    const cy = b.y + b.h / 2;
+    const maxR = Math.hypot(b.w, b.h) / 2;
+    const step = Math.max(20, Math.round(Math.min(b.w, b.h) / 12 / 10) * 10);
+    ctx.font = `${12 * px}px system-ui, sans-serif`;
+    for (let r = step, i = 0; r < maxR; r += step, i++) {
+      ctx.strokeStyle = i % 2 ? '#ff3d6e' : '#ffffff';
+      ctx.lineWidth = (i % 5 === 4 ? 4 : 2) * px;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.stroke();
+      if (i % 5 === 4) {
+        ctx.fillStyle = '#9aa4b8';
+        ctx.fillText(`${r} mm`, cx + r + 4 * px, cy - 4 * px);
+      }
+    }
+    ctx.strokeStyle = '#00e5ff';
+    ctx.lineWidth = 2 * px;
+    line(ctx, b.x, cy, b.x + b.w, cy);
+    line(ctx, cx, b.y, cx, b.y + b.h);
+    for (const a of [Math.PI / 4, -Math.PI / 4]) {
+      ctx.strokeStyle = '#ffcc00';
+      line(ctx, cx - Math.cos(a) * maxR, cy - Math.sin(a) * maxR, cx + Math.cos(a) * maxR, cy + Math.sin(a) * maxR);
+    }
+  },
+
+  /** Thin horizontal lines and 45° stripes: a step at a seam shows a vertical or horizontal offset. */
+  lines({ ctx, b, px }) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(b.x, b.y + b.h / 2, b.w, b.h / 2);
+    ctx.clip();
+    for (let k = Math.floor((b.x - b.h - b.y) / 40) * 40, i = 0; k < b.x + b.w; k += 40, i++) {
+      ctx.strokeStyle = i % 2 ? '#ffcc00' : '#00e5ff';
+      ctx.lineWidth = 3 * px;
+      line(ctx, k + b.y, b.y, k + b.y + b.h * 2, b.y + b.h * 2);
+    }
+    ctx.restore();
+    for (let y = Math.ceil(b.y / 10) * 10, i = 0; y <= b.y + b.h / 2; y += 10, i++) {
+      ctx.strokeStyle = y % 100 === 0 ? '#ff3d6e' : i % 2 ? '#ffffff' : '#7a8599';
+      ctx.lineWidth = (y % 100 === 0 ? 3 : 1.5) * px;
+      line(ctx, b.x, y, b.x + b.w, y);
+    }
+  },
+
+  /** Millimetre rulers along every monitor edge, in wall coordinates: neighbours' ticks must meet. */
+  rulers({ ctx, px, state }) {
+    ctx.font = `${11 * px}px system-ui, sans-serif`;
+    for (const d of Object.values(state.displays)) {
+      const r = displayRect(d, state.nodes[d.nodeId]);
+      const color = state.nodes[d.nodeId]?.color ?? '#fff';
+      ctx.strokeStyle = color;
+      ctx.fillStyle = '#dfe5f0';
+      ctx.lineWidth = 1.5 * px;
+      for (let x = Math.ceil(r.x / 10) * 10; x <= r.x + r.w; x += 10) {
+        const len = x % 100 === 0 ? 30 : x % 50 === 0 ? 18 : 9;
+        line(ctx, x, r.y, x, r.y + len * px * 1.5);
+        line(ctx, x, r.y + r.h, x, r.y + r.h - len * px * 1.5);
+        if (x % 100 === 0) {
+          ctx.fillText(String(Math.round(x)), x + 3 * px, r.y + 46 * px);
+          ctx.fillText(String(Math.round(x)), x + 3 * px, r.y + r.h - 50 * px);
+        }
+      }
+      for (let y = Math.ceil(r.y / 10) * 10; y <= r.y + r.h; y += 10) {
+        const len = y % 100 === 0 ? 30 : y % 50 === 0 ? 18 : 9;
+        line(ctx, r.x, y, r.x + len * px * 1.5, y);
+        line(ctx, r.x + r.w, y, r.x + r.w - len * px * 1.5, y);
+        if (y % 100 === 0) {
+          ctx.fillText(String(Math.round(y)), r.x + 50 * px, y + 4 * px);
+          ctx.fillText(String(Math.round(y)), r.x + r.w - 80 * px, y + 4 * px);
+        }
+      }
+      // Big label in the middle of each monitor.
+      ctx.fillStyle = color;
+      ctx.font = `bold ${Math.min(r.w, r.h) * 0.2}px system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(d.label, r.x + r.w / 2, r.y + r.h / 2);
+      ctx.textAlign = 'start';
+      ctx.textBaseline = 'alphabetic';
+      ctx.font = `${11 * px}px system-ui, sans-serif`;
+    }
+  },
+
+  /** 100 mm checkerboard from the wall origin. */
+  checker({ ctx, b }) {
+    const size = 100;
+    for (let x = Math.floor(b.x / size) * size; x < b.x + b.w; x += size) {
+      for (let y = Math.floor(b.y / size) * size; y < b.y + b.h; y += size) {
+        const odd = (Math.round(x / size) + Math.round(y / size)) & 1;
+        ctx.fillStyle = odd ? '#f2f2f2' : '#111111';
+        ctx.fillRect(x, y, size, size);
+      }
+    }
+  },
+
+  /** Colour bars and a grey ramp across the wall: compare brightness and colour of the monitors. */
+  colorbars({ ctx, b }) {
+    const bars = ['#c0c0c0', '#c0c000', '#00c0c0', '#00c000', '#c000c0', '#c00000', '#0000c0'];
+    const w = b.w / bars.length;
+    bars.forEach((c, i) => {
+      ctx.fillStyle = c;
+      ctx.fillRect(b.x + i * w, b.y, w + 0.5, b.h * 0.6);
+    });
+    const steps = 16;
+    for (let i = 0; i < steps; i++) {
+      const v = Math.round((i / (steps - 1)) * 255);
+      ctx.fillStyle = `rgb(${v},${v},${v})`;
+      ctx.fillRect(b.x + (i * b.w) / steps, b.y + b.h * 0.6, b.w / steps + 0.5, b.h * 0.25);
+    }
+    const grad = ctx.createLinearGradient(b.x, 0, b.x + b.w, 0);
+    grad.addColorStop(0, '#000');
+    grad.addColorStop(1, '#fff');
+    ctx.fillStyle = grad;
+    ctx.fillRect(b.x, b.y + b.h * 0.85, b.w, b.h * 0.15);
+  },
+};
 
 // ---------------------------------------------------------------- text
 
