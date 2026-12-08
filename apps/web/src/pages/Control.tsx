@@ -96,6 +96,7 @@ function ControlPanel({ code }: { code: string }) {
         <div className="status">
           <span className={`dot ${wall.status === 'open' ? 'ok' : 'bad'}`} />
           {online}/{displays.length} screens online
+          <span className="muted small" title="Version of this app"> · build {__KASHI_BUILD__}</span>
         </div>
         <div className="spacer" />
         <button onClick={() => send({ type: 'identify' })} disabled={displays.length === 0}>

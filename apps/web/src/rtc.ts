@@ -53,6 +53,8 @@ interface Viewing {
   relay: boolean;
   relayPingAt: number;
   frameUrl: string | null;
+  /** Counters shown on the screen while it waits, to diagnose connection problems. */
+  stats: { wants: number; offers: number; relays: number; frames: number };
 }
 
 const isConnected = (pc: RTCPeerConnection | null) =>
@@ -114,6 +116,21 @@ export class ShareHub {
     if (v.stream && isConnected(v.pc)) return 'direct';
     if (v.relay) return 'relay';
     return 'connecting';
+  }
+
+  /** One line for the screen while a share is not showing yet. */
+  diagnose(shareId: string): string {
+    const v = this.viewing.get(shareId);
+    const st = v?.stats;
+    const pc = v?.pc;
+    return [
+      `build ${__KASHI_BUILD__}`,
+      `socket ${this.connId ? 'ok' : 'none'}`,
+      st ? `asked ${st.wants}, offers ${st.offers}, relay requests ${st.relays}, frames ${st.frames}` : 'not requested',
+      pc ? `webrtc ${pc.connectionState}/${pc.iceConnectionState}` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
   }
 
   isLocal(shareId: string) {
@@ -225,6 +242,7 @@ export class ShareHub {
     }
     const v = this.viewing.get(shareId);
     if (!v || data.kind !== 'offer' || !data.sdp) return;
+    v.stats.offers++;
     if (this.state?.shares[shareId]?.connId !== from) return;
     v.pc?.close();
     const pc = this.peer();
@@ -247,6 +265,7 @@ export class ShareHub {
   private onFrame(shareId: string, jpeg: string) {
     const v = this.viewing.get(shareId);
     if (!v) return;
+    v.stats.frames++;
     const bin = atob(jpeg);
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
@@ -366,7 +385,7 @@ export class ShareHub {
         v = undefined;
       }
       if (!v) {
-        v = { key, pc: null, stream: null, createdAt: now, askedAt: 0, relay: false, relayPingAt: 0, frameUrl: null };
+        v = { key, pc: null, stream: null, createdAt: now, askedAt: 0, relay: false, relayPingAt: 0, frameUrl: null, stats: { wants: 0, offers: 0, relays: 0, frames: 0 } };
         this.viewing.set(id, v);
       }
       if (share.source === 'browser') {
@@ -377,6 +396,7 @@ export class ShareHub {
         }
         if (now - v.relayPingAt > RELAY_PING_MS) {
           v.relayPingAt = now;
+          v.stats.relays++;
           this.send({ type: 'rtc', to: share.connId, shareId: id, data: { kind: 'relay' } });
         }
         continue;
@@ -391,6 +411,7 @@ export class ShareHub {
       }
       if (now - v.askedAt > (v.relay ? RETRY_RELAYED_MS : RETRY_MS)) {
         v.askedAt = now;
+        v.stats.wants++;
         this.send({ type: 'rtc', to: share.connId, shareId: id, data: { kind: 'want' } });
       }
       if (!v.relay && now - v.createdAt > RELAY_AFTER_MS) {
@@ -399,6 +420,7 @@ export class ShareHub {
       }
       if (v.relay && now - v.relayPingAt > RELAY_PING_MS) {
         v.relayPingAt = now;
+        v.stats.relays++;
         this.send({ type: 'rtc', to: share.connId, shareId: id, data: { kind: 'relay' } });
       }
     }
@@ -465,14 +487,21 @@ export function useShareHub(wall: WallConnection): ShareHub {
 }
 
 /** What a zone showing this share should display, while the calling component is mounted. */
-export function useShareView(shareId: string): { stream: MediaStream | null; frame: string | null; status: ShareStatus } {
+export function useShareView(shareId: string): { stream: MediaStream | null; frame: string | null; status: ShareStatus; diag: string } {
   const hub = useContext(ShareHubContext);
   useEffect(() => hub?.acquire(shareId), [hub, shareId]);
   const sub = hub?.subscribe ?? noopSubscribe;
   const stream = useSyncExternalStore(sub, () => hub?.stream(shareId) ?? null);
   const frame = useSyncExternalStore(sub, () => hub?.frame(shareId) ?? null);
   const status = useSyncExternalStore(sub, () => hub?.status(shareId) ?? 'none');
-  return { stream, frame, status };
+  // Re-read the counters every second while waiting.
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (stream || frame) return;
+    const t = setInterval(() => tick((n) => n + 1), 1000);
+    return () => clearInterval(t);
+  }, [stream, frame]);
+  return { stream, frame, status, diag: hub?.diagnose(shareId) ?? 'no share hub' };
 }
 
 /** Re-render when shares start or stop in this browser. */

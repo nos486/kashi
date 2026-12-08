@@ -591,7 +591,7 @@ function WebLayer(props: LayerProps & { scene: WebScene }) {
 
 function ShareLayer(props: LayerProps & { scene: ShareScene }) {
   const { scene, view, width, bounds, state } = props;
-  const { stream, frame, status } = useShareView(scene.shareId);
+  const { stream, frame, status, diag } = useShareView(scene.shareId);
   const ref = useRef<HTMLVideoElement>(null);
   useEffect(() => {
     const v = ref.current;
@@ -609,6 +609,7 @@ function ShareLayer(props: LayerProps & { scene: ShareScene }) {
       {!stream && !frame && (
         <div className="text-center share-wait" style={{ fontSize }}>
           {!live ? 'Shared screen is not live' : status === 'relay' ? 'Receiving the shared screen through the server…' : 'Connecting to the shared screen…'}
+          {live && <div className="share-diag">{diag}</div>}
         </div>
       )}
     </WorldBox>

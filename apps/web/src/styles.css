@@ -236,3 +236,4 @@ input[type='range'] { padding: 0; }
 .rb-view:focus { box-shadow: 0 0 0 2px var(--accent); }
 .rb-view img { max-width: 100%; max-height: calc(100vh - 170px); object-fit: contain; cursor: default; user-select: none; touch-action: none; }
 .rb-wait { color: var(--muted); align-self: center; padding: 40px; }
+.share-diag { font-size: 12px; opacity: .6; margin-top: 8px; font-family: ui-monospace, monospace; }
