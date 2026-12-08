@@ -1,14 +1,18 @@
-# Run Kashi locally.
+# Run Kashi.
 #
-#   docker compose up --build          -> production-like build on http://localhost:8080
+#   docker compose up -d               -> run the released image (pulled, or loaded offline) on http://localhost:8080
+#   docker compose up -d --build       -> build the image from this source instead
 #   docker compose up dev              -> hot-reload development on http://localhost:5173
+#
+# Pick a version with KASHI_VERSION (default: latest), e.g. KASHI_VERSION=0.1.0 docker compose up -d
 #
 # Other PCs on your network open http://<this-pc-ip>:8080 (or :5173 in dev).
 
 services:
   kashi:
+    image: ghcr.io/nos486/kashi:${KASHI_VERSION:-latest}
     build: .
-    image: kashi:local
+    pull_policy: missing
     ports:
       - "8080:8080"
     volumes:

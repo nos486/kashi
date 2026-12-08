@@ -62,22 +62,38 @@ npm start          # runs the built server on :8080, serving the built app
 ### With Docker Compose
 
 ```bash
-docker compose up --build    # production build on http://localhost:8080 (data kept in a volume)
-docker compose up dev        # development with hot reload on http://localhost:5173
+docker compose up -d --build   # build from this source and run on http://localhost:8080 (data kept in a volume)
+docker compose up dev          # development with hot reload on http://localhost:5173
 ```
 
 Inside Docker the server cannot see the host's LAN address, so set it for the join links:
-`PUBLIC_URL=http://192.168.1.20:8080 docker compose up --build`.
+`PUBLIC_URL=http://192.168.1.20:8080 docker compose up -d`.
 
-### Docker image
+## Releases and the Docker image
+
+GitHub Actions only builds the Docker image, and only when a version is released (or when started by hand from the
+Actions tab). Tests run locally (`npm test`), not on GitHub.
+
+To release a version:
 
 ```bash
-docker build -t kashi .
-docker run -p 8080:8080 -v kashi-data:/data kashi
+npm version 0.2.0 --no-git-tag-version   # optional: bump package.json
+git tag v0.2.0 && git push origin v0.2.0
 ```
 
-GitHub Actions builds the image on every pull request and publishes it to `ghcr.io/nos486/kashi` on pushes to `main`
-(`latest`) and on version tags `v*` (for `linux/amd64` and `linux/arm64`).
+The workflow then publishes `ghcr.io/nos486/kashi:0.2.0` and `:latest` (amd64 + arm64) and creates a GitHub Release
+with `kashi-0.2.0-amd64.tar.gz`, `kashi-0.2.0-arm64.tar.gz` and `docker-compose.yml`.
+
+**Machine with internet:** copy `docker-compose.yml` and run `docker compose up -d` (it pulls the image).
+
+**Offline machine:** download the `.tar.gz` for its CPU and `docker-compose.yml` from the release, copy them over, then:
+
+```bash
+docker load -i kashi-0.2.0-amd64.tar.gz
+docker compose up -d
+```
+
+Without Compose: `docker run -d -p 8080:8080 -v kashi-data:/data ghcr.io/nos486/kashi:latest`.
 
 ### Server settings (environment variables)
 
