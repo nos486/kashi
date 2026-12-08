@@ -1,13 +1,32 @@
-import { useEffect, useState } from 'react';
-import { videoPosition, type TestPattern, type ClientMessage, type ClockSync, type Fit, type SceneInput, type SceneKind, type WallState } from '@kashi/core';
+import { useContext, useEffect, useState } from 'react';
+import {
+  displayRect,
+  videoPosition,
+  type ClientMessage,
+  type ClockSync,
+  type Fit,
+  type SceneInput,
+  type SceneKind,
+  type TestPattern,
+  type VideoScene,
+  type WallState,
+  type Zone,
+} from '@kashi/core';
 import { api, type ServerInfo } from '../api';
+import { canShare, ShareHubContext, useHubVersion } from '../rtc';
+import type { Selection } from './LayoutEditor';
+import { NumberField, TextField } from './Inspector';
+
+type Send = (m: ClientMessage) => void;
 
 interface Props {
   state: WallState;
-  send: (m: ClientMessage) => void;
+  send: Send;
   clock: ClockSync;
   code: string;
   info: ServerInfo | null;
+  selected: Selection;
+  onSelect: (s: Selection) => void;
 }
 
 const KINDS: { kind: SceneKind; label: string; icon: string }[] = [
@@ -15,18 +34,29 @@ const KINDS: { kind: SceneKind; label: string; icon: string }[] = [
   { kind: 'text', label: 'Text', icon: 'T' },
   { kind: 'image', label: 'Image', icon: '▣' },
   { kind: 'video', label: 'Video', icon: '▶' },
+  { kind: 'web', label: 'Web page', icon: '◎' },
+  { kind: 'share', label: 'Live share', icon: '⧉' },
   { kind: 'clock', label: 'Clock', icon: '◷' },
   { kind: 'testpattern', label: 'Test pattern', icon: '▦' },
   { kind: 'blank', label: 'Blank', icon: '□' },
 ];
 
-export function ContentPanel({ state, send, clock, code, info }: Props) {
-  const [kind, setKind] = useState<SceneKind>(state.scene.kind);
-  const show = (scene: SceneInput) => send({ type: 'scene.set', scene });
-  const current = state.scene;
+export function ContentPanel({ state, send, clock, code, info, selected, onSelect }: Props) {
+  const zoneId = selected?.kind === 'zone' ? selected.id : undefined;
+  const zone = zoneId ? state.zones.find((z) => z.id === zoneId) : undefined;
+  const current = zone ? zone.content : state.scene;
+  const [kind, setKind] = useState<SceneKind>(current.kind);
+  useEffect(() => setKind(current.kind), [zoneId]);
+  const show = (scene: SceneInput) => send({ type: 'scene.set', scene, zoneId: zone?.id });
+  const cta = zone ? `Show in ${zone.name}` : 'Show on whole wall';
+  const formKey = zone?.id ?? 'wall';
 
   return (
     <div className="panel">
+      <ZonesBar state={state} send={send} zone={zone} onSelect={onSelect} />
+      {zone && <ZoneDetails zone={zone} send={send} onSelect={onSelect} />}
+
+      <h4>{zone ? `Content of ${zone.name}` : 'Whole-wall content (behind the zones)'}</h4>
       <div className="kind-grid">
         {KINDS.map((k) => (
           <button key={k.kind} className={`kind ${kind === k.kind ? 'active' : ''} ${current.kind === k.kind ? 'live' : ''}`} onClick={() => setKind(k.kind)}>
@@ -36,19 +66,313 @@ export function ContentPanel({ state, send, clock, code, info }: Props) {
         ))}
       </div>
 
-      {kind === 'balls' && <BallsForm show={show} initial={current.kind === 'balls' ? current : undefined} />}
-      {kind === 'text' && <TextForm show={show} initial={current.kind === 'text' ? current : undefined} />}
-      {kind === 'image' && <MediaForm kind="image" show={show} code={code} info={info} />}
-      {kind === 'video' && <MediaForm kind="video" show={show} code={code} info={info} />}
-      {kind === 'clock' && <ClockForm show={show} />}
-      {kind === 'testpattern' && <TestPatternForm show={show} current={current.kind === 'testpattern' ? current.pattern : undefined} />}
-      {kind === 'blank' && (
-        <div className="form">
-          <button className="primary" onClick={() => show({ kind: 'blank' })}>Blank the wall</button>
+      <div key={formKey + kind}>
+        {kind === 'balls' && <BallsForm cta={cta} show={show} initial={current.kind === 'balls' ? current : undefined} />}
+        {kind === 'text' && <TextForm cta={cta} show={show} initial={current.kind === 'text' ? current : undefined} />}
+        {kind === 'image' && <MediaForm cta={cta} kind="image" show={show} code={code} info={info} />}
+        {kind === 'video' && <MediaForm cta={cta} kind="video" show={show} code={code} info={info} />}
+        {kind === 'web' && <WebForm cta={cta} show={show} initial={current.kind === 'web' ? current : undefined} />}
+        {kind === 'share' && <ShareForm cta={cta} show={show} state={state} send={send} current={current.kind === 'share' ? current : undefined} />}
+        {kind === 'clock' && <ClockForm cta={cta} show={show} />}
+        {kind === 'testpattern' && <TestPatternForm show={show} current={current.kind === 'testpattern' ? current.pattern : undefined} />}
+        {kind === 'blank' && (
+          <div className="form">
+            <button className="primary" onClick={() => show({ kind: 'blank' })}>
+              {zone ? `Blank ${zone.name}` : 'Blank the wall'}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {current.kind === 'video' && <VideoTransport state={state} scene={current} zoneId={zone?.id} send={send} clock={clock} />}
+      {current.kind === 'web' && (
+        <div className="transport">
+          <div className="muted small ellipsis">{current.url}</div>
+          <button onClick={() => send({ type: 'web.reload', zoneId: zone?.id })}>⟳ Reload on all screens</button>
         </div>
       )}
 
-      {current.kind === 'video' && <VideoTransport state={state} send={send} clock={clock} />}
+      <ScenesSection state={state} send={send} />
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- zones
+
+function wallBounds(state: WallState) {
+  const ds = Object.values(state.displays).map((d) => displayRect(d, state.nodes[d.nodeId]));
+  if (!ds.length) return { x: 0, y: 0, w: 1000, h: 600 };
+  const x = Math.min(...ds.map((r) => r.x));
+  const y = Math.min(...ds.map((r) => r.y));
+  return { x, y, w: Math.max(...ds.map((r) => r.x + r.w)) - x, h: Math.max(...ds.map((r) => r.y + r.h)) - y };
+}
+
+function ZonesBar({ state, send, zone, onSelect }: { state: WallState; send: Send; zone?: Zone; onSelect: Props['onSelect'] }) {
+  const [confirm, setConfirm] = useState(false);
+  const perMonitor = () => {
+    for (const d of Object.values(state.displays)) {
+      const r = displayRect(d, state.nodes[d.nodeId]);
+      send({ type: 'zone.add', rect: { x: r.x, y: r.y, w: r.w, h: r.h }, name: d.label });
+    }
+  };
+  const addCentered = () => {
+    const b = wallBounds(state);
+    send({ type: 'zone.add', rect: { x: Math.round(b.x + b.w / 3), y: Math.round(b.y + b.h / 3), w: Math.round(b.w / 3), h: Math.round(b.h / 3) } });
+  };
+  return (
+    <div className="zones-bar">
+      <div className="chips">
+        <button className={`chip ${!zone ? 'active' : ''}`} onClick={() => onSelect(null)}>
+          Whole wall
+        </button>
+        {state.zones.map((z) => (
+          <button key={z.id} className={`chip ${zone?.id === z.id ? 'active' : ''}`} onClick={() => onSelect({ kind: 'zone', id: z.id })}>
+            {z.name}
+          </button>
+        ))}
+      </div>
+      <div className="row">
+        <button onClick={addCentered}>+ Zone</button>
+        <button onClick={perMonitor} disabled={Object.keys(state.displays).length === 0} title="One zone exactly over each monitor">
+          Zone per monitor
+        </button>
+        {state.zones.length > 0 &&
+          (confirm ? (
+            <>
+              <button className="danger" onClick={() => (send({ type: 'zone.clear' }), setConfirm(false), onSelect(null))}>
+                Remove all zones
+              </button>
+              <button onClick={() => setConfirm(false)}>Cancel</button>
+            </>
+          ) : (
+            <button onClick={() => setConfirm(true)}>Clear zones</button>
+          ))}
+      </div>
+      {state.zones.length === 0 && (
+        <p className="muted small">
+          Split the wall: drag on the wall on the left to draw a zone. Each zone shows its own picture, video, text, web
+          page or live share; zones can span several monitors.
+        </p>
+      )}
+    </div>
+  );
+}
+
+function ZoneDetails({ zone, send, onSelect }: { zone: Zone; send: Send; onSelect: Props['onSelect'] }) {
+  const upd = (patch: Extract<ClientMessage, { type: 'zone.update' }>['patch']) => send({ type: 'zone.update', zoneId: zone.id, patch });
+  const r = (n: number) => Math.round(n * 10) / 10;
+  return (
+    <div className="zone-details">
+      <div className="form-grid">
+        <label>Name</label>
+        <TextField value={zone.name} onCommit={(v) => upd({ name: v })} />
+        <label>Position (mm)</label>
+        <div className="pair">
+          <NumberField value={r(zone.x)} onCommit={(v) => upd({ x: v ?? 0 })} />
+          <NumberField value={r(zone.y)} onCommit={(v) => upd({ y: v ?? 0 })} />
+        </div>
+        <label>Size (mm)</label>
+        <div className="pair">
+          <NumberField value={r(zone.w)} onCommit={(v) => v && v > 0 && upd({ w: v })} />
+          <NumberField value={r(zone.h)} onCommit={(v) => v && v > 0 && upd({ h: v })} />
+        </div>
+      </div>
+      <div className="row">
+        <button onClick={() => send({ type: 'zone.order', zoneId: zone.id, to: 'front' })}>Bring to front</button>
+        <button onClick={() => send({ type: 'zone.order', zoneId: zone.id, to: 'back' })}>Send to back</button>
+        <button className="danger" onClick={() => (send({ type: 'zone.remove', zoneId: zone.id }), onSelect(null))}>
+          Delete zone
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- saved scenes
+
+function ScenesSection({ state, send }: { state: WallState; send: Send }) {
+  const [name, setName] = useState('');
+  const [confirm, setConfirm] = useState<string | null>(null);
+  const save = () => {
+    if (!name.trim()) return;
+    send({ type: 'preset.save', name: name.trim() });
+    setName('');
+  };
+  return (
+    <div className="scenes">
+      <h4>Saved scenes</h4>
+      <p className="muted small">A scene keeps the zones and everything they show. Load one to switch the whole wall at once.</p>
+      <ul className="preset-list">
+        {state.presets.map((p) => (
+          <li key={p.id}>
+            <div className="grow">
+              <b>{p.name}</b>
+              <div className="muted small">
+                {p.zones.length} zone{p.zones.length === 1 ? '' : 's'} · {new Date(p.savedAt).toLocaleString()}
+              </div>
+            </div>
+            <button className="primary" onClick={() => send({ type: 'preset.load', presetId: p.id })}>
+              Load
+            </button>
+            <button title="Replace with what the wall shows now" onClick={() => send({ type: 'preset.save', presetId: p.id, name: p.name })}>
+              Update
+            </button>
+            {confirm === p.id ? (
+              <button className="danger" onClick={() => (send({ type: 'preset.remove', presetId: p.id }), setConfirm(null))}>
+                Delete?
+              </button>
+            ) : (
+              <button onClick={() => setConfirm(p.id)} aria-label={`Delete ${p.name}`}>
+                ✕
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+      <div className="row">
+        <input placeholder="Name for the current scene" value={name} maxLength={60} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && save()} />
+        <button onClick={save} disabled={!name.trim()}>
+          Save
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- web page and live share
+
+function isWebUrl(s: string) {
+  try {
+    const u = new URL(s);
+    return (u.protocol === 'http:' || u.protocol === 'https:') && !!u.hostname;
+  } catch {
+    return false;
+  }
+}
+
+function WebForm({ cta, show, initial }: { cta: string; show: (s: SceneInput) => void; initial?: { url: string; width: number } }) {
+  const [url, setUrl] = useState(initial?.url ?? 'https://');
+  const [width, setWidth] = useState(initial?.width ?? 1920);
+  return (
+    <div className="form">
+      <p className="muted">
+        Every screen opens the page itself, scaled so the pieces line up. Good for dashboards, status pages and sites that
+        need no login.
+      </p>
+      <input placeholder="https://example.com" value={url} onChange={(e) => setUrl(e.target.value)} />
+      <div className="row">
+        <label>Page width</label>
+        <select value={width} onChange={(e) => setWidth(Number(e.target.value))}>
+          {[1280, 1600, 1920, 2560, 3840].map((w) => (
+            <option key={w} value={w}>
+              {w} px{w === 1920 ? ' (normal)' : w < 1920 ? ' (bigger text)' : ' (smaller text)'}
+            </option>
+          ))}
+        </select>
+      </div>
+      <button className="primary" disabled={!isWebUrl(url.trim())} onClick={() => show({ kind: 'web', url: url.trim(), width })}>
+        {cta}
+      </button>
+      <p className="muted small">
+        Many sites (Google, YouTube, banks, most sites that need a login) refuse to be shown inside another page and stay
+        blank. For those use <b>Live share</b>: you log in on your own computer and the screens only get the picture.
+      </p>
+    </div>
+  );
+}
+
+function ShareForm({
+  cta,
+  show,
+  state,
+  send,
+  current,
+}: {
+  cta: string;
+  show: (s: SceneInput) => void;
+  state: WallState;
+  send: Send;
+  current?: { shareId: string; fit: Fit };
+}) {
+  const hub = useContext(ShareHubContext);
+  const [fit, setFit] = useState<Fit>(current?.fit ?? 'contain');
+  const [label, setLabel] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const shares = Object.values(state.shares);
+  const ok = canShare() && !!hub;
+
+  const start = async (reuse?: string) => {
+    if (!hub) return;
+    setError(null);
+    try {
+      const id = await hub.start(label.trim(), reuse);
+      show({ kind: 'share', shareId: id, fit });
+    } catch (e) {
+      const err = e as Error;
+      if (err.name !== 'NotAllowedError') setError(err.message);
+    }
+  };
+
+  const dead = current && !state.shares[current.shareId];
+
+  return (
+    <div className="form">
+      <p className="muted">
+        Share a browser tab, a window or your whole screen from this computer. Log in to any site here (Google, YouTube,
+        …); the screens only receive the live picture. Keep this panel open while sharing.
+      </p>
+      {!ok && (
+        <p className="warn small">
+          This browser cannot share from this page. Browsers only allow screen sharing on a secure page: open the control
+          panel over <b>https</b>, or as <code>http://localhost:8080</code> on the server machine, or start Chrome with{' '}
+          <code>--unsafely-treat-insecure-origin-as-secure={location.origin}</code>.
+        </p>
+      )}
+      <input placeholder="Label (optional)" value={label} maxLength={80} onChange={(e) => setLabel(e.target.value)} />
+      <div className="row">
+        <label>Fit</label>
+        <select value={fit} onChange={(e) => setFit(e.target.value as Fit)}>
+          <option value="contain">Fit inside</option>
+          <option value="cover">Fill (crop)</option>
+          <option value="fill">Stretch</option>
+        </select>
+      </div>
+      <button className="primary" disabled={!ok} onClick={() => start()}>
+        Share a tab or window… ({cta.replace(/^Show /, '')})
+      </button>
+      {dead && (
+        <button disabled={!ok} onClick={() => start(current!.shareId)}>
+          Share again here (the old share ended)
+        </button>
+      )}
+      {error && <p className="error">{error}</p>}
+
+      {shares.length > 0 && (
+        <>
+          <h4>Live shares</h4>
+          <ul className="preset-list">
+            {shares.map((sh) => {
+              const local = hub?.isLocal(sh.id);
+              return (
+                <li key={sh.id}>
+                  <div className="grow">
+                    <b>{sh.label}</b>
+                    <div className="muted small">{local ? 'from this browser' : 'from another control panel'}</div>
+                  </div>
+                  <button onClick={() => show({ kind: 'share', shareId: sh.id, fit })}>Show here</button>
+                  <button className="danger" onClick={() => (local ? hub!.stop(sh.id) : send({ type: 'share.stop', shareId: sh.id }))}>
+                    Stop
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      )}
+      <p className="muted small">
+        Several shares can run at once, each in its own zone. On a LAN the video goes straight from this computer to the
+        screens and needs no internet.
+      </p>
     </div>
   );
 }
@@ -80,7 +404,7 @@ function TestPatternForm({ show, current }: { show: (s: SceneInput) => void; cur
   );
 }
 
-function BallsForm({ show, initial }: { show: (s: SceneInput) => void; initial?: { count: number; size: number; speed: number; trails: boolean; outlines: boolean } }) {
+function BallsForm({ cta, show, initial }: { cta: string; show: (s: SceneInput) => void; initial?: { count: number; size: number; speed: number; trails: boolean; outlines: boolean } }) {
   const [count, setCount] = useState(initial?.count ?? 30);
   const [size, setSize] = useState(initial?.size ?? 0.04);
   const [speed, setSpeed] = useState(initial?.speed ?? 0.12);
@@ -94,12 +418,12 @@ function BallsForm({ show, initial }: { show: (s: SceneInput) => void; initial?:
       <Slider label="Speed" min={0} max={0.6} step={0.01} value={speed} onChange={setSpeed} />
       <label className="check"><input type="checkbox" checked={trails} onChange={(e) => setTrails(e.target.checked)} /> Trails</label>
       <label className="check"><input type="checkbox" checked={outlines} onChange={(e) => setOutlines(e.target.checked)} /> Show monitor outlines and names</label>
-      <button className="primary" onClick={() => show({ kind: 'balls', count, size, speed, trails, outlines })}>Show on wall</button>
+      <button className="primary" onClick={() => show({ kind: 'balls', count, size, speed, trails, outlines })}>{cta}</button>
     </div>
   );
 }
 
-function TextForm({ show, initial }: { show: (s: SceneInput) => void; initial?: { text: string; color: string; background: string; size: number; ticker: boolean; speed: number } }) {
+function TextForm({ cta, show, initial }: { cta: string; show: (s: SceneInput) => void; initial?: { text: string; color: string; background: string; size: number; ticker: boolean; speed: number } }) {
   const [text, setText] = useState(initial?.text ?? 'Hello, Kashi!');
   const [color, setColor] = useState(initial?.color ?? '#ffffff');
   const [background, setBackground] = useState(initial?.background ?? '#000000');
@@ -116,12 +440,12 @@ function TextForm({ show, initial }: { show: (s: SceneInput) => void; initial?: 
       <Slider label="Size" min={0.05} max={1} step={0.01} value={size} onChange={setSize} />
       <label className="check"><input type="checkbox" checked={ticker} onChange={(e) => setTicker(e.target.checked)} /> Scrolling ticker</label>
       {ticker && <Slider label="Speed" min={0.02} max={1} step={0.01} value={speed} onChange={setSpeed} />}
-      <button className="primary" disabled={!text.trim()} onClick={() => show({ kind: 'text', text, color, background, size, ticker, speed })}>Show on wall</button>
+      <button className="primary" disabled={!text.trim()} onClick={() => show({ kind: 'text', text, color, background, size, ticker, speed })}>{cta}</button>
     </div>
   );
 }
 
-function ClockForm({ show }: { show: (s: SceneInput) => void }) {
+function ClockForm({ cta, show }: { cta: string; show: (s: SceneInput) => void }) {
   const [color, setColor] = useState('#ffffff');
   const [background, setBackground] = useState('#000000');
   return (
@@ -131,12 +455,12 @@ function ClockForm({ show }: { show: (s: SceneInput) => void }) {
         <label className="color-field">Text <input type="color" value={color} onChange={(e) => setColor(e.target.value)} /></label>
         <label className="color-field">Background <input type="color" value={background} onChange={(e) => setBackground(e.target.value)} /></label>
       </div>
-      <button className="primary" onClick={() => show({ kind: 'clock', color, background, utcOffsetMin: null })}>Show on wall</button>
+      <button className="primary" onClick={() => show({ kind: 'clock', color, background, utcOffsetMin: null })}>{cta}</button>
     </div>
   );
 }
 
-function MediaForm({ kind, show, code, info }: { kind: 'image' | 'video'; show: (s: SceneInput) => void; code: string; info: ServerInfo | null }) {
+function MediaForm({ cta, kind, show, code, info }: { cta: string; kind: 'image' | 'video'; show: (s: SceneInput) => void; code: string; info: ServerInfo | null }) {
   const [url, setUrl] = useState('');
   const [fit, setFit] = useState<Fit>('cover');
   const [loop, setLoop] = useState(true);
@@ -179,7 +503,7 @@ function MediaForm({ kind, show, code, info }: { kind: 'image' | 'video'; show: 
       <div className="row">
         <label>Fit</label>
         <select value={fit} onChange={(e) => setFit(e.target.value as Fit)}>
-          <option value="cover">Fill wall (crop)</option>
+          <option value="cover">Fill (crop)</option>
           <option value="contain">Fit inside</option>
           <option value="fill">Stretch</option>
         </select>
@@ -188,19 +512,17 @@ function MediaForm({ kind, show, code, info }: { kind: 'image' | 'video'; show: 
         )}
       </div>
       {error && <p className="error">{error}</p>}
-      <button className="primary" disabled={!url.trim()} onClick={() => showSrc(url.trim())}>Show on wall</button>
+      <button className="primary" disabled={!url.trim()} onClick={() => showSrc(url.trim())}>{cta}</button>
     </div>
   );
 }
 
-function VideoTransport({ state, send, clock }: { state: WallState; send: (m: ClientMessage) => void; clock: ClockSync }) {
-  const scene = state.scene;
+function VideoTransport({ state, scene, zoneId, send, clock }: { state: WallState; scene: VideoScene; zoneId?: string; send: Send; clock: ClockSync }) {
   const [, force] = useState(0);
   useEffect(() => {
     const id = setInterval(() => force((n) => n + 1), 500);
     return () => clearInterval(id);
   }, []);
-  if (scene.kind !== 'video') return null;
   const pos = Math.max(0, videoPosition(scene, clock.serverNow()));
   const displays = Object.values(state.displays);
   return (
@@ -208,19 +530,19 @@ function VideoTransport({ state, send, clock }: { state: WallState; send: (m: Cl
       <h4>Now playing</h4>
       <div className="muted small ellipsis">{scene.src}</div>
       <div className="row">
-        <button onClick={() => send({ type: 'video.control', action: scene.paused ? 'play' : 'pause' })}>{scene.paused ? '▶ Play' : '❚❚ Pause'}</button>
-        <button onClick={() => send({ type: 'video.control', action: 'restart' })}>⟲ Restart</button>
+        <button onClick={() => send({ type: 'video.control', action: scene.paused ? 'play' : 'pause', zoneId })}>{scene.paused ? '▶ Play' : '❚❚ Pause'}</button>
+        <button onClick={() => send({ type: 'video.control', action: 'restart', zoneId })}>⟲ Restart</button>
         <span className="muted">{fmt(pos)}</span>
       </div>
       <div className="row">
         <label>Seek (s)</label>
         <input type="number" min={0} step={1} placeholder="seconds" onKeyDown={(e) => {
-          if (e.key === 'Enter') send({ type: 'video.control', action: 'seek', position: Number((e.target as HTMLInputElement).value) || 0 });
+          if (e.key === 'Enter') send({ type: 'video.control', action: 'seek', position: Number((e.target as HTMLInputElement).value) || 0, zoneId });
         }} />
       </div>
       <div className="row">
         <label>Sound from</label>
-        <select value={scene.audioDisplayId ?? ''} onChange={(e) => send({ type: 'video.audio', displayId: e.target.value || null })}>
+        <select value={scene.audioDisplayId ?? ''} onChange={(e) => send({ type: 'video.audio', displayId: e.target.value || null, zoneId })}>
           <option value="">Muted</option>
           {displays.map((d) => (
             <option key={d.id} value={d.id}>{state.nodes[d.nodeId]?.name} · {d.label}</option>

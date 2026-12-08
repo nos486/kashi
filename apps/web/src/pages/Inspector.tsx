@@ -10,7 +10,7 @@ interface Props {
 }
 
 export function Inspector({ state, send, selected, onSelect }: Props) {
-  const d = selected ? state.displays[selected.id] : null;
+  const d = selected?.kind === 'display' ? state.displays[selected.id] : null;
   const displays = Object.values(state.displays);
 
   if (!d) {
@@ -66,6 +66,8 @@ export function Inspector({ state, send, selected, onSelect }: Props) {
           </div>
         </div>
       </div>
+
+      <Identity state={state} send={send} displayId={d.id} />
 
       <h4>Monitor</h4>
       <div className="form-grid">
@@ -143,6 +145,58 @@ export function Inspector({ state, send, selected, onSelect }: Props) {
 }
 
 const round = (n: number) => Math.round(n * 10) / 10;
+
+/**
+ * Which machine is in this slot. Every screen keeps a stable id in its
+ * browser; a screen that comes back with a new id (new browser profile,
+ * cleared data) can be put back into its old, saved slot here.
+ */
+function Identity({ state, send, displayId }: { state: WallState; send: Props['send']; displayId: string }) {
+  const d = state.displays[displayId];
+  const aliases = Object.entries(state.aliases ?? {}).filter(([, to]) => to === displayId).map(([from]) => from);
+  const free = Object.values(state.displays).filter((x) => !x.online && x.id !== displayId);
+  return (
+    <>
+      <h4>Identity</h4>
+      <div className="form-grid">
+        <label>Screen ID</label>
+        <code className="small ellipsis" title={d.id}>{d.id}</code>
+        {aliases.length > 0 && (
+          <>
+            <label>Also joins as</label>
+            <code className="small ellipsis" title={aliases.join('\n')}>{aliases.join(', ')}</code>
+          </>
+        )}
+        {d.online && free.length > 0 && (
+          <>
+            <label>This is really…</label>
+            <select
+              value=""
+              onChange={(e) => e.target.value && send({ type: 'display.reassign', displayId, toId: e.target.value })}
+            >
+              <option value="">choose a saved offline screen</option>
+              {free.map((x) => (
+                <option key={x.id} value={x.id}>
+                  {x.label} · {state.nodes[x.nodeId]?.name} (offline)
+                </option>
+              ))}
+            </select>
+          </>
+        )}
+      </div>
+      {d.online && aliases.length > 0 && (
+        <div className="row">
+          <button onClick={() => send({ type: 'display.reassign', displayId, toId: null })}>Make it a new screen</button>
+        </div>
+      )}
+      <p className="muted small">
+        A screen that reloads or restarts comes back to this slot by itself. If a machine shows up as a new screen (new
+        browser profile or cleared data), pick its old slot under “This is really…”: it moves there with all saved
+        settings and stays there next time.
+      </p>
+    </>
+  );
+}
 
 export function NumberField({
   value,

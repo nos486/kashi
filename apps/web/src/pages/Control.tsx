@@ -12,6 +12,7 @@ import { ContentPanel } from './ContentPanel';
 import { ConnectPanel } from './ConnectPanel';
 import { CalibratePanel } from './CalibratePanel';
 import { Logo } from './Home';
+import { ShareHubContext, useShareHub } from '../rtc';
 
 type Tab = 'content' | 'screen' | 'calibrate' | 'connect';
 
@@ -30,6 +31,7 @@ export function Control({ code }: { code: string }) {
 function ControlPanel({ code }: { code: string }) {
   const wall = useWall(code, () => ({ type: 'hello', role: 'control' }), { admin: true });
   const { state, send, clock } = wall;
+  const hub = useShareHub(wall);
   const [selected, setSelected] = useState<Selection>(null);
   const [tab, setTab] = useState<Tab>('content');
   const [singleMode, setSingleMode] = useState(false);
@@ -40,8 +42,16 @@ function ControlPanel({ code }: { code: string }) {
   }, []);
 
   useEffect(() => {
-    if (selected) setTab('screen');
+    if (selected?.kind === 'display') setTab('screen');
+    if (selected?.kind === 'zone') setTab('content');
   }, [selected?.id]);
+
+  // Forget a selected zone or monitor that was deleted.
+  useEffect(() => {
+    if (!state || !selected) return;
+    if (selected.kind === 'zone' && !state.zones.some((z) => z.id === selected.id)) setSelected(null);
+    if (selected.kind === 'display' && !state.displays[selected.id]) setSelected(null);
+  }, [state, selected]);
 
   useEffect(() => {
     if (state && Object.keys(state.displays).length === 0) setTab('connect');
@@ -63,7 +73,10 @@ function ControlPanel({ code }: { code: string }) {
   const displays = Object.values(state.displays);
   const online = displays.filter((d) => d.online).length;
 
+  const mode = tab === 'content' ? 'zones' : 'layout';
+
   return (
+    <ShareHubContext.Provider value={hub}>
     <div className="control">
       <header className="topbar">
         <a href="/" className="brand" onClick={(e) => (e.preventDefault(), navigate('/'))}>
@@ -92,16 +105,25 @@ function ControlPanel({ code }: { code: string }) {
 
       <main className="control-main">
         <section className="editor-wrap">
-          <LayoutEditor state={state} clock={clock} send={send} selected={selected} onSelect={setSelected} singleMode={singleMode} />
+          <LayoutEditor state={state} clock={clock} send={send} selected={selected} onSelect={setSelected} singleMode={singleMode} mode={mode} />
           <div className="editor-bar">
-            <label className="check">
-              <input type="checkbox" checked={singleMode} onChange={(e) => setSingleMode(e.target.checked)} />
-              Move single monitors
-            </label>
-            <span className="hint">
-              Drag a monitor to move its PC (hold Shift for just that monitor). Edges snap, hold Alt to disable. Arrow keys
-              nudge by 1 mm (Shift: 10 mm).
-            </span>
+            {mode === 'zones' ? (
+              <span className="hint">
+                Zones: drag on the wall to draw a zone, drag a zone to move it, drag its yellow handles to resize. Edges
+                snap to monitors (Alt disables). To move monitors, open the Monitor tab.
+              </span>
+            ) : (
+              <>
+                <label className="check">
+                  <input type="checkbox" checked={singleMode} onChange={(e) => setSingleMode(e.target.checked)} />
+                  Move single monitors
+                </label>
+                <span className="hint">
+                  Drag a monitor to move its PC (hold Shift for just that monitor). Edges snap, hold Alt to disable. Arrow
+                  keys nudge by 1 mm (Shift: 10 mm).
+                </span>
+              </>
+            )}
           </div>
         </section>
 
@@ -121,7 +143,9 @@ function ControlPanel({ code }: { code: string }) {
             </button>
           </nav>
           <div className="tab-body">
-            {tab === 'content' && <ContentPanel state={state} send={send} clock={clock} code={code} info={info} />}
+            {tab === 'content' && (
+              <ContentPanel state={state} send={send} clock={clock} code={code} info={info} selected={selected} onSelect={setSelected} />
+            )}
             {tab === 'screen' && <Inspector state={state} send={send} selected={selected} onSelect={setSelected} />}
             {tab === 'calibrate' && <CalibratePanel state={state} send={send} />}
             {tab === 'connect' && <ConnectPanel code={code} info={info} />}
@@ -129,5 +153,6 @@ function ControlPanel({ code }: { code: string }) {
         </aside>
       </main>
     </div>
+    </ShareHubContext.Provider>
   );
 }

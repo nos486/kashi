@@ -7,7 +7,8 @@
  * http://<that-pc>:8080 on every screen.
  */
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { createWriteStream, existsSync } from 'node:fs';
+import { createServer as createTlsServer } from 'node:https';
+import { createWriteStream, existsSync, readFileSync } from 'node:fs';
 import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { networkInterfaces } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
@@ -41,6 +42,24 @@ const WEB_DIR = resolve(process.env.WEB_DIR ?? findWebDir());
 const MAX_UPLOAD_MB = Number(process.env.MAX_UPLOAD_MB ?? 2048);
 const PUBLIC_URL = process.env.PUBLIC_URL ?? '';
 const VERSION = process.env.KASHI_VERSION ?? '0.1.0';
+/** Optional HTTPS (needed by browsers for screen sharing from other machines). */
+const TLS_CERT = process.env.TLS_CERT ?? '';
+const TLS_KEY = process.env.TLS_KEY ?? '';
+const SCHEME = TLS_CERT && TLS_KEY ? 'https' : 'http';
+/** WebRTC ICE servers as JSON, e.g. [{"urls":"stun:stun.example.org"}]. None by default: on a LAN they are not needed. */
+const ICE_SERVERS = parseIce(process.env.ICE_SERVERS);
+
+function parseIce(raw: string | undefined): unknown[] {
+  if (!raw) return [];
+  try {
+    const v = JSON.parse(raw);
+    if (Array.isArray(v)) return v;
+  } catch {
+    /* fall through */
+  }
+  console.warn('  ICE_SERVERS is not a JSON array; ignoring it.');
+  return [];
+}
 
 const WALLS_DIR = join(DATA_DIR, 'walls');
 const MEDIA_DIR = join(DATA_DIR, 'media');
@@ -217,7 +236,7 @@ function lanUrls(): string[] {
   const urls: string[] = [];
   for (const list of Object.values(networkInterfaces())) {
     for (const a of list ?? []) {
-      if (a.family === 'IPv4' && !a.internal) urls.push(`http://${a.address}:${PORT}`);
+      if (a.family === 'IPv4' && !a.internal) urls.push(`${SCHEME}://${a.address}:${PORT}`);
     }
   }
   return urls;
@@ -262,7 +281,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   const path = decodeURIComponent(url.pathname);
 
   if (path === '/api/info' && req.method === 'GET') {
-    return json(res, 200, { name: 'kashi', mode: 'lan', version: VERSION, uploads: true, maxUploadMb: MAX_UPLOAD_MB, lanUrls: lanUrls() });
+    return json(res, 200, { name: 'kashi', mode: 'lan', version: VERSION, uploads: true, maxUploadMb: MAX_UPLOAD_MB, lanUrls: lanUrls(), iceServers: ICE_SERVERS });
   }
 
   // ---- account
@@ -400,20 +419,24 @@ await mkdir(WALLS_DIR, { recursive: true });
 await mkdir(MEDIA_DIR, { recursive: true });
 auth = await loadAuth();
 
-const server = createServer((req, res) => {
+const onRequest = (req: IncomingMessage, res: ServerResponse) => {
   handle(req, res).catch((err) => {
     console.error(err);
     if (!res.headersSent) json(res, 500, { error: 'Internal error' });
     else res.destroy();
   });
-});
+};
+const server =
+  SCHEME === 'https'
+    ? createTlsServer({ cert: readFileSync(TLS_CERT), key: readFileSync(TLS_KEY) }, onRequest)
+    : createServer(onRequest);
 server.on('upgrade', (req, socket, head) => void onUpgrade(req, socket, head));
 server.listen(PORT, HOST, () => {
   console.log(`Kashi ${VERSION} is running.`);
   console.log(`  Data:  ${DATA_DIR}`);
   console.log(`  Web:   ${WEB_DIR}`);
   console.log(`  Open one of these on every screen:`);
-  for (const u of [`http://localhost:${PORT}`, ...lanUrls()]) console.log(`    ${u}`);
+  for (const u of [`${SCHEME}://localhost:${PORT}`, ...lanUrls()]) console.log(`    ${u}`);
 });
 
 async function shutdown() {

@@ -51,6 +51,7 @@ export interface ServerInfo {
   uploads: boolean;
   maxUploadMb: number;
   lanUrls: string[];
+  iceServers?: RTCIceServer[];
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {

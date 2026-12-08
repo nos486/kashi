@@ -188,3 +188,63 @@ export function pushApart(state: Pick<WallState, 'displays' | 'nodes'>, displayI
     n.y += dy;
   }
 }
+
+/** The overlap of two rectangles, or null. */
+export function intersectRect(a: Rect, b: Rect): Rect | null {
+  const x = Math.max(a.x, b.x);
+  const y = Math.max(a.y, b.y);
+  const r = Math.min(a.x + a.w, b.x + b.w);
+  const bt = Math.min(a.y + a.h, b.y + b.h);
+  return r - x > 1e-6 && bt - y > 1e-6 ? { x, y, w: r - x, h: bt - y } : null;
+}
+
+/** Which edges a zone drag moves: 'move' moves all, otherwise a combination of n/s/e/w. */
+export type ZoneHandle = 'move' | 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
+
+/** Apply a pointer delta (mm) to a rectangle for a zone drag handle. */
+export function dragRect(r: Rect, handle: ZoneHandle, dx: number, dy: number, min = 10): Rect {
+  if (handle === 'move') return { ...r, x: r.x + dx, y: r.y + dy };
+  let { x, y } = r;
+  let x2 = r.x + r.w;
+  let y2 = r.y + r.h;
+  if (handle.includes('w')) x = Math.min(x + dx, x2 - min);
+  if (handle.includes('e')) x2 = Math.max(x2 + dx, x + min);
+  if (handle.includes('n')) y = Math.min(y + dy, y2 - min);
+  if (handle.includes('s')) y2 = Math.max(y2 + dy, y + min);
+  return { x, y, w: x2 - x, h: y2 - y };
+}
+
+/**
+ * Snap the moved edges of a zone to the given vertical (xs) and horizontal
+ * (ys) lines, e.g. monitor edges, when they are within `threshold` mm.
+ */
+export function snapZone(r: Rect, handle: ZoneHandle, xs: number[], ys: number[], threshold: number): Rect {
+  const near = (v: number) => {
+    let best: number | null = null;
+    for (const c of xsOrYs) if (Math.abs(c - v) <= threshold && (best === null || Math.abs(c - v) < Math.abs(best - v))) best = c;
+    return best;
+  };
+  let xsOrYs = xs;
+  const left = handle === 'move' || handle.includes('w');
+  const right = handle === 'move' || handle.includes('e');
+  const top = handle === 'move' || handle.includes('n');
+  const bottom = handle === 'move' || handle.includes('s');
+  let { x, y, w, h } = r;
+  const l = left ? near(x) : null;
+  const rr = right ? near(x + w) : null;
+  xsOrYs = ys;
+  const t = top ? near(y) : null;
+  const b = bottom ? near(y + h) : null;
+  if (handle === 'move') {
+    const dx = [l === null ? null : l - x, rr === null ? null : rr - (x + w)].filter((v): v is number => v !== null);
+    const dy = [t === null ? null : t - y, b === null ? null : b - (y + h)].filter((v): v is number => v !== null);
+    if (dx.length) x += dx.reduce((a, c) => (Math.abs(c) < Math.abs(a) ? c : a));
+    if (dy.length) y += dy.reduce((a, c) => (Math.abs(c) < Math.abs(a) ? c : a));
+    return { x, y, w, h };
+  }
+  if (l !== null) (w += x - l), (x = l);
+  if (rr !== null) w = rr - x;
+  if (t !== null) (h += y - t), (y = t);
+  if (b !== null) h = b - y;
+  return { x, y, w: Math.max(1, w), h: Math.max(1, h) };
+}

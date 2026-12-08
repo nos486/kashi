@@ -127,6 +127,28 @@ export interface BlankScene {
   background: string;
 }
 
+/**
+ * A web page in an iframe. Every screen loads the page itself with the same
+ * virtual size, so it lines up across monitors. Many sites forbid embedding.
+ */
+export interface WebScene {
+  kind: 'web';
+  url: string;
+  /** Virtual page width in CSS px; the height follows the area's aspect ratio. */
+  width: number;
+  background: string;
+  /** Changing this reloads the page on every screen. */
+  startedAt: number;
+}
+
+/** A live tab, window or screen shared from a control browser with WebRTC. */
+export interface ShareScene {
+  kind: 'share';
+  shareId: string;
+  fit: Fit;
+  background: string;
+}
+
 export type Scene =
   | BallsScene
   | TextScene
@@ -134,9 +156,41 @@ export type Scene =
   | VideoScene
   | TestPatternScene
   | ClockScene
-  | BlankScene;
+  | BlankScene
+  | WebScene
+  | ShareScene;
 
 export type SceneKind = Scene['kind'];
+
+/** A rectangle of the wall with its own content, drawn above the background scene. */
+export interface Zone {
+  id: string;
+  name: string;
+  /** Canvas millimetres. */
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  content: Scene;
+}
+
+/** A saved arrangement of content: background scene plus zones. */
+export interface Preset {
+  id: string;
+  name: string;
+  savedAt: number;
+  scene: Scene;
+  zones: Zone[];
+}
+
+/** A live stream offered by a control connection. Not kept across restarts. */
+export interface Share {
+  id: string;
+  label: string;
+  /** The connection that sends the stream; viewers signal to it. */
+  connId: string;
+  startedAt: number;
+}
 
 export interface WallState {
   code: string;
@@ -144,7 +198,19 @@ export interface WallState {
   createdAt: number;
   nodes: Record<string, WallNode>;
   displays: Record<string, Display>;
+  /** Content of the whole wall, behind the zones. */
   scene: Scene;
+  /** Areas with their own content, drawn in order (last on top). */
+  zones: Zone[];
+  /** Named, saved content arrangements. */
+  presets: Preset[];
+  /** Live screen shares (WebRTC), by id. */
+  shares: Record<string, Share>;
+  /**
+   * Screen identity → saved display id. Set when a screen that the wall did
+   * not know was put into an existing slot, so it lands there again next time.
+   */
+  aliases: Record<string, string>;
   /** Set while the screens show calibration colours for a camera photo. */
   calibration?: { round: number } | null;
   /** Incremented on every change. */

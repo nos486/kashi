@@ -21,6 +21,10 @@ services:
       # Address shown to screens in the control panel; set it to this PC's LAN address,
       # because inside Docker the server cannot see the host's IP.
       PUBLIC_URL: ${PUBLIC_URL:-}
+      # Optional https (browsers allow live screen sharing only on secure pages):
+      # mount a certificate and point these at it, e.g. ./certs:/certs:ro
+      TLS_CERT: ${TLS_CERT:-}
+      TLS_KEY: ${TLS_KEY:-}
     restart: unless-stopped
 
   dev:

@@ -6,6 +6,7 @@ import { calColorCss, calibrationAssignment, viewRect, type Viewport, type WallS
 import { api, HttpError, nodeId } from '../api';
 import { useWall } from '../useWall';
 import { Stage } from '../stage/Stage';
+import { ShareHubContext, useShareHub } from '../rtc';
 import {
   displayKey,
   getScreens,
@@ -30,7 +31,9 @@ export function Screen({ code }: { code: string }) {
   const node = useRef(nodeId()).current;
   const key = useRef(displayKey()).current;
 
-  const wall = useWall(code, () => ({ type: 'hello', role: 'screen', nodeId: node, displayKey: key, viewport: vpRef.current }));
+  const pcName = params.get('name')?.slice(0, 60) || undefined;
+  const wall = useWall(code, () => ({ type: 'hello', role: 'screen', nodeId: node, displayKey: key, viewport: vpRef.current, name: pcName }));
+  const hub = useShareHub(wall);
   const { state, send, clock, displayId, status } = wall;
   const [notFound, setNotFound] = useState(false);
   useEffect(() => {
@@ -132,7 +135,9 @@ export function Screen({ code }: { code: string }) {
 
   return (
     <div className={`screen ${idle && started ? 'idle' : ''}`} onDoubleClick={() => (isFullscreen() ? document.exitFullscreen?.() : goFullscreen())}>
-      <Stage state={state} view={view} width={size.w} height={size.h} clock={clock} displayId={displayId} />
+      <ShareHubContext.Provider value={hub}>
+        <Stage state={state} view={view} width={size.w} height={size.h} clock={clock} displayId={displayId} />
+      </ShareHubContext.Provider>
 
       {identifying && (
         <div className="identify" style={{ background: node_?.color }}>
@@ -141,6 +146,7 @@ export function Screen({ code }: { code: string }) {
             {node_?.name} · {vpRef.current.screenW}×{vpRef.current.screenH}
             {vpRef.current.dpr !== 1 ? ` @${vpRef.current.dpr}x` : ''}
           </div>
+          <div className="identify-id">ID {node}:{key}</div>
         </div>
       )}
 

@@ -5,11 +5,17 @@
  * its whole PC group; hold Shift (or switch the mode) to move one monitor
  * inside its PC. Edges snap to other monitors (including bezels). The scene
  * is rendered behind the monitors as a live preview.
+ *
+ * In zones mode the monitors are fixed and the owner draws, moves and resizes
+ * zones instead; zone edges snap to monitor edges and to other zones.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   canvasBounds,
   displayRect,
+  dragRect,
+  snapZone,
+  type ZoneHandle,
   outerRect,
   snapOffset,
   viewRect,
@@ -20,7 +26,22 @@ import {
 } from '@kashi/core';
 import { Stage } from '../stage/Stage';
 
-export type Selection = { kind: 'display'; id: string } | null;
+export type Selection = { kind: 'display'; id: string } | { kind: 'zone'; id: string } | null;
+export type EditorMode = 'layout' | 'zones';
+
+interface ZoneDrag {
+  /** null while drawing a new zone */
+  id: string | null;
+  handle: ZoneHandle;
+  startPointer: { x: number; y: number };
+  startRect: Rect;
+  rect: Rect;
+  frame: Frame;
+  lastSent: number;
+  moved: boolean;
+}
+
+const HANDLES: ZoneHandle[] = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
 
 interface Props {
   state: WallState;
@@ -29,6 +50,7 @@ interface Props {
   selected: Selection;
   onSelect: (s: Selection) => void;
   singleMode: boolean;
+  mode: EditorMode;
 }
 
 interface Drag {
@@ -50,10 +72,14 @@ interface Frame {
   y: number;
 }
 
-export function LayoutEditor({ state, clock, send, selected, onSelect, singleMode }: Props) {
+export function LayoutEditor({ state, clock, send, selected, onSelect, singleMode, mode }: Props) {
   const boxRef = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState({ w: 800, h: 450 });
   const [drag, setDrag] = useState<Drag | null>(null);
+  const [zdrag, setZdrag] = useState<ZoneDrag | null>(null);
+  const zones = state.zones ?? [];
+  const selDisplay = selected?.kind === 'display' ? selected.id : null;
+  const selZone = selected?.kind === 'zone' ? selected.id : null;
 
   useEffect(() => {
     const el = boxRef.current;
@@ -65,21 +91,23 @@ export function LayoutEditor({ state, clock, send, selected, onSelect, singleMod
 
   // Apply the in-progress drag on top of the server state.
   const view = useMemo<WallState>(() => {
-    if (!drag) return state;
+    if (!drag && !zdrag?.id) return state;
     const s = structuredClone(state);
-    if (drag.kind === 'node' && s.nodes[drag.id]) Object.assign(s.nodes[drag.id], drag.pos);
-    if (drag.kind === 'display' && s.displays[drag.id]) Object.assign(s.displays[drag.id], drag.pos);
+    if (drag?.kind === 'node' && s.nodes[drag.id]) Object.assign(s.nodes[drag.id], drag.pos);
+    if (drag?.kind === 'display' && s.displays[drag.id]) Object.assign(s.displays[drag.id], drag.pos);
+    if (zdrag?.id) s.zones = (s.zones ?? []).map((z) => (z.id === zdrag.id ? { ...z, ...zdrag.rect } : z));
     return s;
-  }, [state, drag]);
+  }, [state, drag, zdrag]);
 
   const frame: Frame = useMemo(() => {
     if (drag) return drag.frame; // keep the view still while dragging
-    const b = canvasBounds(state);
+    if (zdrag) return zdrag.frame;
+    const b = unionRects([canvasBounds(state), ...zones]);
     const pad = Math.max(b.w, b.h) * 0.08 + 40;
     const vb = { x: b.x - pad, y: b.y - pad, w: b.w + 2 * pad, h: b.h + 2 * pad };
     const k = Math.min(box.w / vb.w, box.h / vb.h);
     return { k, x: vb.x - (box.w / k - vb.w) / 2, y: vb.y - (box.h / k - vb.h) / 2 };
-  }, [state, box, drag]);
+  }, [state, box, drag, zdrag]);
 
   const toMm = (e: { clientX: number; clientY: number }) => {
     const r = boxRef.current!.getBoundingClientRect();
@@ -105,7 +133,94 @@ export function LayoutEditor({ state, clock, send, selected, onSelect, singleMod
     else send({ type: 'display.update', displayId: d.id, patch: { x: round(d.pos.x), y: round(d.pos.y), manual: true } });
   };
 
+  // ---- zones
+
+  const snapLines = (exceptZone: string | null) => {
+    const xs: number[] = [];
+    const ys: number[] = [];
+    for (const d of Object.values(state.displays)) {
+      const r = displayRect(d, state.nodes[d.nodeId]);
+      xs.push(r.x, r.x + r.w);
+      ys.push(r.y, r.y + r.h);
+    }
+    for (const z of zones) {
+      if (z.id === exceptZone) continue;
+      xs.push(z.x, z.x + z.w);
+      ys.push(z.y, z.y + z.h);
+    }
+    return { xs, ys };
+  };
+
+  const startZone = (e: React.PointerEvent, id: string, handle: ZoneHandle) => {
+    e.stopPropagation();
+    (e.target as Element).setPointerCapture(e.pointerId);
+    onSelect({ kind: 'zone', id });
+    const z = zones.find((x) => x.id === id);
+    if (!z) return;
+    const rect = { x: z.x, y: z.y, w: z.w, h: z.h };
+    setZdrag({ id, handle, startPointer: toMm(e), startRect: rect, rect, frame, lastSent: 0, moved: false });
+  };
+
+  const startDraw = (e: React.PointerEvent) => {
+    (e.target as Element).setPointerCapture(e.pointerId);
+    const p = toMm(e);
+    const rect = { x: p.x, y: p.y, w: 0, h: 0 };
+    setZdrag({ id: null, handle: 'se', startPointer: p, startRect: rect, rect, frame, lastSent: 0, moved: false });
+  };
+
+  const commitZone = (z: ZoneDrag) => {
+    if (z.id) send({ type: 'zone.update', zoneId: z.id, patch: roundRect(z.rect) });
+  };
+
+  const moveZone = (e: React.PointerEvent) => {
+    if (!zdrag) return;
+    const p = toMm(e);
+    const dx = p.x - zdrag.startPointer.x;
+    const dy = p.y - zdrag.startPointer.y;
+    let rect: Rect;
+    let handle = zdrag.handle;
+    if (zdrag.id === null) {
+      const x2 = zdrag.startPointer.x + dx;
+      const y2 = zdrag.startPointer.y + dy;
+      rect = { x: Math.min(zdrag.startPointer.x, x2), y: Math.min(zdrag.startPointer.y, y2), w: Math.abs(dx), h: Math.abs(dy) };
+      handle = ((dy < 0 ? 'n' : 's') + (dx < 0 ? 'w' : 'e')) as ZoneHandle;
+    } else {
+      rect = dragRect(zdrag.startRect, handle, dx, dy);
+    }
+    if (!e.altKey) {
+      const { xs, ys } = snapLines(zdrag.id);
+      rect = snapZone(rect, handle, xs, ys, 12 / zdrag.frame.k);
+      if (zdrag.id === null) {
+        // A new zone also snaps its starting corner.
+        const opposite = ((handle.includes('n') ? 's' : 'n') + (handle.includes('w') ? 'e' : 'w')) as ZoneHandle;
+        rect = snapZone(rect, opposite, xs, ys, 12 / zdrag.frame.k);
+      }
+    }
+    const next = { ...zdrag, rect, moved: true };
+    if (next.id && performance.now() - zdrag.lastSent > 100) {
+      commitZone(next);
+      next.lastSent = performance.now();
+    }
+    setZdrag(next);
+  };
+
+  const endZone = () => {
+    const z = zdrag;
+    setZdrag(null);
+    if (!z) return;
+    if (z.id) {
+      if (z.moved) commitZone(z);
+      return;
+    }
+    if (z.rect.w * z.frame.k > 12 && z.rect.h * z.frame.k > 12) {
+      send({ type: 'zone.add', rect: roundRect(z.rect) });
+    } else {
+      onSelect(null);
+    }
+  };
+
   const onMove = (e: React.PointerEvent) => {
+    if (zdrag) return moveZone(e);
     if (!drag) return;
     const p = toMm(e);
     let pos = { x: drag.startPos.x + p.x - drag.startPointer.x, y: drag.startPos.y + p.y - drag.startPointer.y };
@@ -141,9 +256,17 @@ export function LayoutEditor({ state, clock, send, selected, onSelect, singleMod
   };
 
   const onUp = () => {
+    if (zdrag) return endZone();
     if (drag?.moved) commit(drag);
     setDrag(null);
   };
+
+  // A zone created by drawing gets selected as soon as it exists.
+  const zoneCount = useRef(zones.length);
+  useEffect(() => {
+    if (zones.length > zoneCount.current && mode === 'zones') onSelect({ kind: 'zone', id: zones[zones.length - 1].id });
+    zoneCount.current = zones.length;
+  }, [zones.length]);
 
   // Keyboard nudging of the selection.
   useEffect(() => {
@@ -154,6 +277,11 @@ export function LayoutEditor({ state, clock, send, selected, onSelect, singleMod
       if (!dir) return;
       e.preventDefault();
       const step = e.shiftKey ? 10 : 1;
+      if (selected.kind === 'zone') {
+        const z = zones.find((x) => x.id === selected.id);
+        if (z) send({ type: 'zone.update', zoneId: z.id, patch: { x: z.x + dir[0] * step, y: z.y + dir[1] * step } });
+        return;
+      }
       const d = state.displays[selected.id];
       if (!d) return;
       if (singleMode || e.altKey) {
@@ -173,12 +301,12 @@ export function LayoutEditor({ state, clock, send, selected, onSelect, singleMod
 
   return (
     <div
-      className="editor"
+      className={`editor ${mode === 'zones' ? 'zones-mode' : ''}`}
       ref={boxRef}
       onPointerMove={onMove}
       onPointerUp={onUp}
       onPointerCancel={onUp}
-      onPointerDown={() => onSelect(null)}
+      onPointerDown={(e) => (mode === 'zones' ? startDraw(e) : onSelect(null))}
     >
       <div className="editor-preview">
         <Stage state={view} view={previewView} width={box.w} height={box.h} clock={clock} preview />
@@ -202,8 +330,8 @@ export function LayoutEditor({ state, clock, send, selected, onSelect, singleMod
           const node = view.nodes[d.nodeId];
           const r = px(displayRect(d, node));
           const o = px(outerRect(d, node));
-          const isSel = selected?.id === d.id;
-          const nodeSel = selected && view.displays[selected.id]?.nodeId === d.nodeId;
+          const isSel = selDisplay === d.id;
+          const nodeSel = selDisplay && view.displays[selDisplay]?.nodeId === d.nodeId;
           const vp = d.viewport;
           const windowed = vp && !vp.fullscreen;
           const vr = windowed ? px(viewRect(d, node)) : null;
@@ -211,8 +339,8 @@ export function LayoutEditor({ state, clock, send, selected, onSelect, singleMod
           return (
             <g
               key={d.id}
-              className={`mon ${d.online ? '' : 'offline'} ${isSel ? 'selected' : ''}`}
-              onPointerDown={(e) => startDrag(e, d.id)}
+              className={`mon ${d.online ? '' : 'offline'} ${isSel ? 'selected' : ''} ${mode === 'zones' ? 'locked' : ''}`}
+              onPointerDown={mode === 'layout' ? (e) => startDrag(e, d.id) : undefined}
             >
               {d.bezel > 0 && (
                 // A frame around the screen; the inside stays clear so the preview shows through.
@@ -242,9 +370,56 @@ export function LayoutEditor({ state, clock, send, selected, onSelect, singleMod
             </g>
           );
         })}
+        {(view.zones ?? []).map((z) => {
+          const r = px(z);
+          const sel = selZone === z.id;
+          const editable = mode === 'zones';
+          return (
+            <g
+              key={z.id}
+              className={`zone ${editable ? 'editable' : ''} ${sel ? 'selected' : ''}`}
+              onPointerDown={editable ? (e) => startZone(e, z.id, 'move') : undefined}
+            >
+              <rect x={r.x} y={r.y} width={r.w} height={r.h} className="zone-rect" />
+              <text x={r.x + 6} y={r.y + 16} className="zone-label">
+                {z.name} · {z.content.kind}
+              </text>
+              {sel &&
+                editable &&
+                HANDLES.map((h) => {
+                  const hx = r.x + (h.includes('w') ? 0 : h.includes('e') ? r.w : r.w / 2);
+                  const hy = r.y + (h.includes('n') ? 0 : h.includes('s') ? r.h : r.h / 2);
+                  return (
+                    <rect
+                      key={h}
+                      className={`zone-handle h-${h}`}
+                      x={hx - 6}
+                      y={hy - 6}
+                      width={12}
+                      height={12}
+                      onPointerDown={(e) => startZone(e, z.id, h)}
+                    />
+                  );
+                })}
+            </g>
+          );
+        })}
+        {zdrag && zdrag.id === null && zdrag.moved && (() => {
+          const r = px(zdrag.rect);
+          return <rect x={r.x} y={r.y} width={r.w} height={r.h} className="zone-draw" />;
+        })()}
       </svg>
     </div>
   );
 }
 
 const round = (n: number) => Math.round(n * 10) / 10;
+const roundRect = (r: Rect) => ({ x: round(r.x), y: round(r.y), w: Math.max(1, round(r.w)), h: Math.max(1, round(r.h)) });
+
+function unionRects(rs: Rect[]): Rect {
+  const valid = rs.filter((r) => r.w > 0 && r.h > 0);
+  if (!valid.length) return rs[0];
+  const x = Math.min(...valid.map((r) => r.x));
+  const y = Math.min(...valid.map((r) => r.y));
+  return { x, y, w: Math.max(...valid.map((r) => r.x + r.w)) - x, h: Math.max(...valid.map((r) => r.y + r.h)) - y };
+}
