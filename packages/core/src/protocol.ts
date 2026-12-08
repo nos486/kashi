@@ -91,6 +91,23 @@ const rectSchema = z.object({
   h: num.positive().max(1e6),
 });
 
+const webUrl = z.url({ protocol: /^https?$/ }).max(2000);
+
+/** Mouse and keyboard input for a page in the server's browser, in page CSS pixels. */
+export const browserInputSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('mouse'),
+    action: z.enum(['move', 'down', 'up']),
+    x: num,
+    y: num,
+    button: z.enum(['left', 'right', 'middle']).default('left'),
+  }),
+  z.object({ kind: z.literal('wheel'), x: num, y: num, dx: num, dy: num }),
+  z.object({ kind: z.literal('key'), action: z.enum(['down', 'up']), key: z.string().min(1).max(40) }),
+  z.object({ kind: z.literal('text'), text: z.string().max(2000) }),
+]);
+export type BrowserInput = z.infer<typeof browserInputSchema>;
+
 export const rtcDataSchema = z.object({
   kind: z.enum(['want', 'offer', 'answer', 'bye', 'relay']),
   sdp: z.string().max(200000).optional(),
@@ -166,6 +183,22 @@ const commandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('rtc'), to: id, shareId: id, data: rtcDataSchema }),
   /** Fallback when WebRTC cannot connect: the sharer sends JPEG frames through the server. */
   z.object({ type: z.literal('share.frame'), shareId: id, to: z.array(id).max(64), jpeg: z.string().max(1_400_000) }),
+  /** Open a page in the server's own browser (self-hosted server only) and offer it as a share. */
+  z.object({
+    type: z.literal('browser.open'),
+    shareId: id,
+    url: webUrl,
+    label: str(80).optional(),
+    width: num.int().min(320).max(3840).default(1920),
+    height: num.int().min(240).max(2160).default(1080),
+  }),
+  z.object({
+    type: z.literal('browser.navigate'),
+    shareId: id,
+    url: webUrl.optional(),
+    action: z.enum(['back', 'forward', 'reload']).optional(),
+  }),
+  z.object({ type: z.literal('browser.input'), shareId: id, input: browserInputSchema }),
   /** Put the screen now shown in `displayId` into the saved slot `toId` (null: make it a new screen). */
   z.object({ type: z.literal('display.reassign'), displayId: displayRef, toId: displayRef.nullable() }),
   z.object({ type: z.literal('identify') }),

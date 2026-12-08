@@ -369,6 +369,18 @@ export class ShareHub {
         v = { key, pc: null, stream: null, createdAt: now, askedAt: 0, relay: false, relayPingAt: 0, frameUrl: null };
         this.viewing.set(id, v);
       }
+      if (share.source === 'browser') {
+        // A page rendered by the server: frames only come through the server.
+        if (!v.relay) {
+          v.relay = true;
+          this.emit();
+        }
+        if (now - v.relayPingAt > RELAY_PING_MS) {
+          v.relayPingAt = now;
+          this.send({ type: 'rtc', to: share.connId, shareId: id, data: { kind: 'relay' } });
+        }
+        continue;
+      }
       if (v.stream && isConnected(v.pc)) {
         if (v.relay) {
           // Direct connection works now: stop asking for relayed frames.

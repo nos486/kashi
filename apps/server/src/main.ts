@@ -34,6 +34,7 @@ import {
   type WallSummary,
 } from '@kashi/core';
 import { serveFile, MIME } from './static';
+import { BrowserManager } from './browser';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT ?? 8080);
@@ -135,9 +136,18 @@ async function loadWall(code: string): Promise<LiveWall | null> {
 
 function openWall(stored: StoredWall): LiveWall {
   const sockets = new Map<WebSocket, Conn>();
+  const code = stored.state.code;
+  // Frames from the server browser, serialised once, to the connections that watch a page.
+  const deliver = (connIds: string[], raw: string) => {
+    const want = new Set(connIds);
+    for (const [ws, conn] of sockets) {
+      if (want.has(conn.id) && ws.readyState === ws.OPEN && ws.bufferedAmount < 4 * 1024 * 1024) ws.send(raw);
+    }
+  };
   const live: LiveWall = {
     sockets,
     room: new Room(stored, {
+      browser: browserMgr?.forWall(code, deliver, (id, url) => walls.get(code)?.room.browserNavigated(id, url)),
       send: (conn, msg) => {
         const ws = (conn as SocketConn).ws;
         if (ws?.readyState === ws.OPEN) ws.send(JSON.stringify(msg));
@@ -204,6 +214,7 @@ async function deleteWall(code: string): Promise<boolean> {
     }
     walls.delete(code);
   }
+  browserMgr?.closeWall(code);
   await unlink(wallFile(code)).catch(() => {});
   for (const f of await readdir(MEDIA_DIR).catch(() => [])) {
     if (f.startsWith(`${code}-`)) await unlink(join(MEDIA_DIR, f)).catch(() => {});
@@ -287,7 +298,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
   const path = decodeURIComponent(url.pathname);
 
   if (path === '/api/info' && req.method === 'GET') {
-    return json(res, 200, { name: 'kashi', mode: 'lan', version: VERSION, uploads: true, maxUploadMb: MAX_UPLOAD_MB, lanUrls: lanUrls(), iceServers: ICE_SERVERS });
+    return json(res, 200, { name: 'kashi', mode: 'lan', version: VERSION, uploads: true, maxUploadMb: MAX_UPLOAD_MB, lanUrls: lanUrls(), iceServers: ICE_SERVERS, serverBrowser: !!browserMgr });
   }
 
   if (path === '/api/embed-check' && req.method === 'GET') {
@@ -429,6 +440,7 @@ async function onUpgrade(req: IncomingMessage, socket: import('node:stream').Dup
 await mkdir(WALLS_DIR, { recursive: true });
 await mkdir(MEDIA_DIR, { recursive: true });
 auth = await loadAuth();
+const browserMgr = await BrowserManager.create(DATA_DIR);
 
 const onRequest = (req: IncomingMessage, res: ServerResponse) => {
   handle(req, res).catch((err) => {
@@ -446,11 +458,13 @@ server.listen(PORT, HOST, () => {
   console.log(`Kashi ${VERSION} is running.`);
   console.log(`  Data:  ${DATA_DIR}`);
   console.log(`  Web:   ${WEB_DIR}`);
+  console.log(`  Server browser: ${browserMgr ? browserMgr.exe : 'off (no Chromium found; set KASHI_BROWSER to its path)'}`);
   console.log(`  Open one of these on every screen:`);
   for (const u of [`${SCHEME}://localhost:${PORT}`, ...lanUrls()]) console.log(`    ${u}`);
 });
 
 async function shutdown() {
+  await browserMgr?.shutdown();
   await Promise.all(
     [...walls.values()].map((w) => {
       clearTimeout(w.saveTimer);

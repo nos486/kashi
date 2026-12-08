@@ -10,7 +10,8 @@ await build({
   format: 'esm',
   sourcemap: true,
   // ws has optional native add-ons; it works without them.
-  external: ['bufferutil', 'utf-8-validate'],
+  // puppeteer-core is optional and loaded at runtime (server browser).
+  external: ['bufferutil', 'utf-8-validate', 'puppeteer-core'],
   banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
   logLevel: 'info',
 });

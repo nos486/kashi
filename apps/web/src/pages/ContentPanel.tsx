@@ -13,7 +13,8 @@ import {
   type Zone,
 } from '@kashi/core';
 import { api, type ServerInfo } from '../api';
-import { canShare, ShareHubContext, useHubVersion } from '../rtc';
+import { canShare, randomShareId, ShareHubContext, useHubVersion } from '../rtc';
+import { RemoteBrowser } from './RemoteBrowser';
 import type { Selection } from './LayoutEditor';
 import { NumberField, TextField } from './Inspector';
 
@@ -72,7 +73,9 @@ export function ContentPanel({ state, send, clock, code, info, selected, onSelec
         {kind === 'image' && <MediaForm cta={cta} kind="image" show={show} code={code} info={info} />}
         {kind === 'video' && <MediaForm cta={cta} kind="video" show={show} code={code} info={info} />}
         {kind === 'web' && <WebForm cta={cta} show={show} initial={current.kind === 'web' ? current : undefined} />}
-        {kind === 'share' && <ShareForm cta={cta} show={show} state={state} send={send} current={current.kind === 'share' ? current : undefined} />}
+        {kind === 'share' && (
+          <ShareForm cta={cta} show={show} state={state} send={send} info={info} current={current.kind === 'share' ? current : undefined} />
+        )}
         {kind === 'clock' && <ClockForm cta={cta} show={show} />}
         {kind === 'testpattern' && <TestPatternForm show={show} current={current.kind === 'testpattern' ? current.pattern : undefined} />}
         {kind === 'blank' && (
@@ -311,14 +314,26 @@ function ShareForm({
   show,
   state,
   send,
+  info,
   current,
 }: {
   cta: string;
   show: (s: SceneInput) => void;
   state: WallState;
   send: Send;
+  info: ServerInfo | null;
   current?: { shareId: string; fit: Fit };
 }) {
+  const [remote, setRemote] = useState<string | null>(null);
+  const [pageUrl, setPageUrl] = useState('https://');
+  const [pageSize, setPageSize] = useState('1920x1080');
+  const openOnServer = () => {
+    const [width, height] = pageSize.split('x').map(Number);
+    const shareId = randomShareId();
+    send({ type: 'browser.open', shareId, url: pageUrl.trim(), width, height, label: label.trim() || undefined });
+    show({ kind: 'share', shareId, fit });
+    setRemote(shareId);
+  };
   const hub = useContext(ShareHubContext);
   const version = useHubVersion(hub);
   const counts = new Map((hub?.localShares() ?? []).map((x) => [x.id, x]));
@@ -375,6 +390,30 @@ function ShareForm({
       )}
       {error && <p className="error">{error}</p>}
 
+      {info?.serverBrowser && (
+        <div className="server-browser">
+          <h4>Browser on the server</h4>
+          <p className="muted small">
+            The server opens the page in its own Chrome and sends the picture to the screens; you click and type in it
+            from here (log in once, the server remembers it). Nothing has to stay open on your computer.
+          </p>
+          <input placeholder="https://…" value={pageUrl} onChange={(e) => setPageUrl(e.target.value)} />
+          <div className="row">
+            <label>Page size</label>
+            <select value={pageSize} onChange={(e) => setPageSize(e.target.value)}>
+              <option value="1280x720">1280 × 720</option>
+              <option value="1920x1080">1920 × 1080</option>
+              <option value="2560x1440">2560 × 1440</option>
+              <option value="3840x2160">3840 × 2160</option>
+              <option value="1080x1920">1080 × 1920 (portrait)</option>
+            </select>
+          </div>
+          <button className="primary" disabled={!isWebUrl(pageUrl.trim())} onClick={openOnServer}>
+            Open on the server ({cta.replace(/^Show /, '')})
+          </button>
+        </div>
+      )}
+
       {shares.length > 0 && (
         <>
           <h4>Live shares</h4>
@@ -386,12 +425,15 @@ function ShareForm({
                   <div className="grow">
                     <b>{sh.label}</b>
                     <div className="muted small">
-                      {local
+                      {sh.source === 'browser'
+                        ? `browser on the server · ${sh.url ?? ''}`
+                        : local
                         ? `from this browser · ${counts.get(sh.id)?.direct ?? 0} direct, ${counts.get(sh.id)?.relayed ?? 0} through the server`
                         : 'from another control panel'}
                     </div>
                   </div>
                   <button onClick={() => show({ kind: 'share', shareId: sh.id, fit })}>Show here</button>
+                  {sh.source === 'browser' && <button onClick={() => setRemote(sh.id)}>Control</button>}
                   <button className="danger" onClick={() => (local ? hub!.stop(sh.id) : send({ type: 'share.stop', shareId: sh.id }))}>
                     Stop
                   </button>
@@ -405,6 +447,7 @@ function ShareForm({
         Several shares can run at once, each in its own zone. On a LAN the video goes straight from this computer to the
         screens and needs no internet.
       </p>
+      {remote && state.shares[remote] && <RemoteBrowser share={state.shares[remote]} send={send} onClose={() => setRemote(null)} />}
     </div>
   );
 }
