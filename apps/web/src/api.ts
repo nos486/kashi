@@ -81,6 +81,7 @@ export interface WallSummary {
 
 export const api = {
   info: () => request<ServerInfo>('/api/info'),
+  embedCheck: (url: string) => request<{ embeddable: boolean; reason?: string }>(`/api/embed-check?url=${encodeURIComponent(url)}`),
   login: (username: string, password: string) =>
     request<Me & { session: string }>('/api/login', { method: 'POST', body: JSON.stringify({ username, password }) }),
   logout: () => request('/api/logout', { method: 'POST' }),

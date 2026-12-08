@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ClockSync, type ClientMessage, type ServerMessage, type WallState } from '@kashi/core';
 
-export type RtcMessage = Extract<ServerMessage, { type: 'rtc' }>;
+export type RtcMessage = Extract<ServerMessage, { type: 'rtc' | 'share.frame' }>;
 import { wsUrl } from './api';
 
 export type ConnStatus = 'connecting' | 'open' | 'closed';
@@ -17,7 +17,9 @@ export interface WallConnection {
   connId: string | null;
   identifyUntil: number;
   send: (msg: ClientMessage) => void;
-  /** Listen to WebRTC signalling messages. */
+  /** Bytes queued on the socket, to drop video frames when the network is slow. */
+  buffered: () => number;
+  /** Listen to WebRTC signalling and relayed share frames. */
   onRtc: (fn: (msg: RtcMessage) => void) => () => void;
 }
 
@@ -80,6 +82,7 @@ export function useWall(code: string, hello: () => ClientMessage | null, opts: {
             setState(msg.state);
             break;
           case 'rtc':
+          case 'share.frame':
             rtcListeners.forEach((fn) => fn(msg));
             break;
           case 'identify':
@@ -130,5 +133,7 @@ export function useWall(code: string, hello: () => ClientMessage | null, opts: {
     [rtcListeners],
   );
 
-  return { state, status, error, fatal, clock, displayId, connId, identifyUntil, send, onRtc };
+  const buffered = useCallback(() => wsRef.current?.bufferedAmount ?? 0, []);
+
+  return { state, status, error, fatal, clock, displayId, connId, identifyUntil, send, onRtc, buffered };
 }

@@ -204,3 +204,28 @@ describe('zone geometry', () => {
     expect(intersectRect({ x: 0, y: 0, w: 10, h: 10 }, { x: 10, y: 0, w: 10, h: 10 })).toBeNull();
   });
 });
+
+describe('share relay', () => {
+  it('forwards frames from the sharer to the listed viewers only', () => {
+    const r = makeRoom();
+    const a = r.admin();
+    const s1 = r.screen('s1', 'n1', 'k');
+    r.screen('s2', 'n2', 'k');
+    r.send(a, { type: 'share.start', shareId: 'sh', label: 'x' });
+    r.sent.length = 0;
+    r.send(a, { type: 'share.frame', shareId: 'sh', to: ['s1'], jpeg: 'AAAA' });
+    r.send(s1, { type: 'share.frame', shareId: 'sh', to: ['s2'], jpeg: 'BBBB' });
+    expect(r.sent.filter(([, m]) => m.type === 'share.frame')).toEqual([['s1', { type: 'share.frame', shareId: 'sh', jpeg: 'AAAA' }]]);
+  });
+});
+
+import { embedBlockReason } from '../src';
+describe('embed check', () => {
+  const h = (o: Record<string, string>) => ({ get: (k: string) => o[k] ?? null });
+  it('reads X-Frame-Options and frame-ancestors', () => {
+    expect(embedBlockReason(h({ 'x-frame-options': 'SAMEORIGIN' }))).toMatch(/SAMEORIGIN/);
+    expect(embedBlockReason(h({ 'content-security-policy': "default-src 'self'; frame-ancestors 'self'" }))).toMatch(/only allows/);
+    expect(embedBlockReason(h({ 'content-security-policy': 'frame-ancestors *' }))).toBeNull();
+    expect(embedBlockReason(h({}))).toBeNull();
+  });
+});

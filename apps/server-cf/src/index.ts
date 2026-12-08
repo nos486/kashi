@@ -17,6 +17,7 @@ import {
   normalizeCode,
   randomCode,
   randomId,
+  checkEmbed,
   Room,
   type Conn,
   type ConnMeta,
@@ -87,6 +88,11 @@ async function route(req: Request, env: Env, url: URL): Promise<Response> {
 
   if (path === '/' || path === '/api/info') {
     return json({ name: 'kashi', mode: 'cloud', version: VERSION, uploads: !!env.MEDIA, maxUploadMb, lanUrls: [], iceServers: iceServers(env) });
+  }
+
+  if (path === '/api/embed-check' && req.method === 'GET') {
+    if (!(await isAdmin())) return unauthorized();
+    return json(await checkEmbed(url.searchParams.get('url') ?? ''));
   }
 
   // ---- account
@@ -260,6 +266,13 @@ export class WallRoom extends DurableObject<Env> {
       send: (conn, msg) => {
         try {
           this.socketOf(conn)?.send(JSON.stringify(msg));
+        } catch {
+          /* socket already closed */
+        }
+      },
+      sendRaw: (conn, data) => {
+        try {
+          this.socketOf(conn)?.send(data);
         } catch {
           /* socket already closed */
         }

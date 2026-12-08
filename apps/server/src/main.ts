@@ -20,6 +20,7 @@ import {
   Auth,
   AuthError,
   bearer,
+  checkEmbed,
   createAuth,
   createWall,
   freshCode,
@@ -140,6 +141,11 @@ function openWall(stored: StoredWall): LiveWall {
       send: (conn, msg) => {
         const ws = (conn as SocketConn).ws;
         if (ws?.readyState === ws.OPEN) ws.send(JSON.stringify(msg));
+      },
+      sendRaw: (conn, data) => {
+        const ws = (conn as SocketConn).ws;
+        // Drop frames for a slow screen instead of queueing them up.
+        if (ws?.readyState === ws.OPEN && ws.bufferedAmount < 4 * 1024 * 1024) ws.send(data);
       },
       connections: () => [...sockets.values()],
       setMeta: () => {},
@@ -284,6 +290,11 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     return json(res, 200, { name: 'kashi', mode: 'lan', version: VERSION, uploads: true, maxUploadMb: MAX_UPLOAD_MB, lanUrls: lanUrls(), iceServers: ICE_SERVERS });
   }
 
+  if (path === '/api/embed-check' && req.method === 'GET') {
+    if (!requireAdmin(req, res)) return;
+    return json(res, 200, await checkEmbed(url.searchParams.get('url') ?? ''));
+  }
+
   // ---- account
   if (path === '/api/login' && req.method === 'POST') {
     const body = await readJson(req).catch(() => ({}));
@@ -381,7 +392,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
 
 // ---------------------------------------------------------------- websocket
 
-const wss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
+const wss = new WebSocketServer({ noServer: true, maxPayload: 2 * 1024 * 1024 });
 
 async function onUpgrade(req: IncomingMessage, socket: import('node:stream').Duplex, head: Buffer) {
   const url = new URL(req.url ?? '/', 'http://localhost');

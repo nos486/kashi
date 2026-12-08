@@ -253,13 +253,29 @@ function isWebUrl(s: string) {
 function WebForm({ cta, show, initial }: { cta: string; show: (s: SceneInput) => void; initial?: { url: string; width: number } }) {
   const [url, setUrl] = useState(initial?.url ?? 'https://');
   const [width, setWidth] = useState(initial?.width ?? 1920);
+  const [checking, setChecking] = useState(false);
+  const [blocked, setBlocked] = useState<string | null>(null);
+  const go = () => show({ kind: 'web', url: url.trim(), width });
+  const check = async () => {
+    setBlocked(null);
+    setChecking(true);
+    try {
+      const r = await api.embedCheck(url.trim());
+      if (r.embeddable) go();
+      else setBlocked(r.reason ?? 'the site does not allow it');
+    } catch {
+      go();
+    } finally {
+      setChecking(false);
+    }
+  };
   return (
     <div className="form">
       <p className="muted">
         Every screen opens the page itself, scaled so the pieces line up. Good for dashboards, status pages and sites that
         need no login.
       </p>
-      <input placeholder="https://example.com" value={url} onChange={(e) => setUrl(e.target.value)} />
+      <input placeholder="https://example.com" value={url} onChange={(e) => (setUrl(e.target.value), setBlocked(null))} />
       <div className="row">
         <label>Page width</label>
         <select value={width} onChange={(e) => setWidth(Number(e.target.value))}>
@@ -270,9 +286,18 @@ function WebForm({ cta, show, initial }: { cta: string; show: (s: SceneInput) =>
           ))}
         </select>
       </div>
-      <button className="primary" disabled={!isWebUrl(url.trim())} onClick={() => show({ kind: 'web', url: url.trim(), width })}>
-        {cta}
+      <button className="primary" disabled={!isWebUrl(url.trim()) || checking} onClick={check}>
+        {checking ? 'Checking the site…' : cta}
       </button>
+      {blocked && (
+        <div className="notice warn-box">
+          <b>This site cannot be shown as a web page</b>: {blocked}. The screens would only show a broken page. Use{' '}
+          <b>Live share</b> instead: open the site in a tab here, log in if needed, and share that tab.
+          <div className="row">
+            <button onClick={() => (setBlocked(null), go())}>Show anyway</button>
+          </div>
+        </div>
+      )}
       <p className="muted small">
         Many sites (Google, YouTube, banks, most sites that need a login) refuse to be shown inside another page and stay
         blank. For those use <b>Live share</b>: you log in on your own computer and the screens only get the picture.
@@ -295,6 +320,9 @@ function ShareForm({
   current?: { shareId: string; fit: Fit };
 }) {
   const hub = useContext(ShareHubContext);
+  const version = useHubVersion(hub);
+  const counts = new Map((hub?.localShares() ?? []).map((x) => [x.id, x]));
+  void version;
   const [fit, setFit] = useState<Fit>(current?.fit ?? 'contain');
   const [label, setLabel] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -357,7 +385,11 @@ function ShareForm({
                 <li key={sh.id}>
                   <div className="grow">
                     <b>{sh.label}</b>
-                    <div className="muted small">{local ? 'from this browser' : 'from another control panel'}</div>
+                    <div className="muted small">
+                      {local
+                        ? `from this browser · ${counts.get(sh.id)?.direct ?? 0} direct, ${counts.get(sh.id)?.relayed ?? 0} through the server`
+                        : 'from another control panel'}
+                    </div>
                   </div>
                   <button onClick={() => show({ kind: 'share', shareId: sh.id, fit })}>Show here</button>
                   <button className="danger" onClick={() => (local ? hub!.stop(sh.id) : send({ type: 'share.stop', shareId: sh.id }))}>
