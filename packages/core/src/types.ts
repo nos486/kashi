@@ -187,9 +187,15 @@ export interface Preset {
 export interface Share {
   id: string;
   label: string;
-  /** The connection that sends the stream; viewers signal to it. */
+  /** The connection that sends the stream; viewers signal to it. `server:…` for the server's own browser. */
   connId: string;
   startedAt: number;
+  /** 'browser': a page rendered by a browser on the server (self-hosted only); otherwise a capture from a control panel. */
+  source?: 'tab' | 'browser';
+  /** For server browser pages: the address and the page size in CSS px. */
+  url?: string;
+  width?: number;
+  height?: number;
 }
 
 export interface WallState {

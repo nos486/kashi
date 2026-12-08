@@ -229,3 +229,59 @@ describe('embed check', () => {
     expect(embedBlockReason(h({}))).toBeNull();
   });
 });
+
+describe('server browser', () => {
+  function withBrowser() {
+    const calls: string[] = [];
+    const conns: Conn[] = [];
+    const host: RoomHost = {
+      send: () => {},
+      connections: () => conns,
+      setMeta: () => {},
+      persist: () => {},
+      now: () => 1,
+      browser: {
+        open: (id, url, w, h) => calls.push(`open ${id} ${url} ${w}x${h}`),
+        navigate: (id, url, action) => calls.push(`nav ${id} ${url ?? action}`),
+        input: (id, i) => calls.push(`input ${id} ${i.kind}`),
+        close: (id) => calls.push(`close ${id}`),
+        watch: (id, c) => calls.push(`watch ${id} ${c}`),
+      },
+    };
+    return { calls, conns, host };
+  }
+
+  it('opens pages, forwards input and relay requests, and reopens them after a restart', () => {
+    const { calls, conns, host } = withBrowser();
+    const wall = createWall('ABCDEF', 'W', 'secret', 0);
+    const room = new Room(wall, host);
+    const admin: Conn = { id: 'a', meta: { role: 'pending', admin: true } };
+    const scr: Conn = { id: 's', meta: { role: 'pending' } };
+    conns.push(admin, scr);
+    const send = (c: Conn, m: unknown) => room.handle(c, JSON.stringify(m));
+    send(admin, { type: 'hello', role: 'control' });
+    send(scr, { type: 'hello', role: 'screen', nodeId: 'n', displayKey: 'k', viewport: vp() });
+    send(admin, { type: 'browser.open', shareId: 'b1', url: 'https://example.com/' });
+    expect(room.state.shares.b1).toMatchObject({ source: 'browser', connId: 'server:b1', label: 'example.com', width: 1920 });
+    send(scr, { type: 'rtc', to: 'server:b1', shareId: 'b1', data: { kind: 'relay' } });
+    send(scr, { type: 'browser.input', shareId: 'b1', input: { kind: 'text', text: 'x' } }); // screens cannot type
+    send(admin, { type: 'browser.input', shareId: 'b1', input: { kind: 'mouse', action: 'down', x: 1, y: 2 } });
+    room.browserNavigated('b1', 'https://example.com/next');
+    expect(calls).toEqual(['open b1 https://example.com/ 1920x1080', 'watch b1 s', 'input b1 mouse']);
+    // Restart: the page is opened again at its last address.
+    calls.length = 0;
+    new Room(JSON.parse(JSON.stringify(wall)), host);
+    expect(calls).toEqual(['open b1 https://example.com/next 1920x1080']);
+    send(admin, { type: 'share.stop', shareId: 'b1' });
+    expect(calls.at(-1)).toBe('close b1');
+    expect(room.state.shares.b1).toBeUndefined();
+  });
+
+  it('is refused where the server has no browser', () => {
+    const r = makeRoom();
+    const a = r.admin();
+    r.send(a, { type: 'browser.open', shareId: 'b1', url: 'https://example.com/' });
+    expect(r.room.state.shares.b1).toBeUndefined();
+    expect(r.sent.at(-1)?.[1]).toMatchObject({ type: 'error' });
+  });
+});

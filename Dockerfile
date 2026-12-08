@@ -1,4 +1,4 @@
-# Kashi LAN server image: the Node server + the built web app in one small image.
+# Kashi LAN server image: the Node server, the built web app and a Chromium for the server browser.
 #   docker build -t kashi .
 #   docker run -p 8080:8080 -v kashi-data:/data kashi
 
@@ -28,6 +28,11 @@ ENV NODE_ENV=production \
     WEB_DIR=/app/web \
     KASHI_VERSION=$VERSION
 WORKDIR /app
+# Chromium for the server browser (pages rendered on the server and sent to the screens as pictures),
+# with fonts for Latin, Persian/Arabic and emoji. Set KASHI_BROWSER=off to disable it.
+RUN apk add --no-cache chromium font-noto font-noto-arabic font-noto-emoji \
+ && npm install --omit=dev --no-audit --no-fund --no-package-lock puppeteer-core@24.43.1 \
+ && npm cache clean --force
 COPY --from=build /app/apps/server/dist/server.mjs ./server.mjs
 COPY --from=build /app/apps/web/dist ./web
 RUN mkdir -p /data && chown node:node /data

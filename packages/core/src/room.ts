@@ -8,6 +8,7 @@
 import {
   clientMessageSchema,
   type ParsedClientMessage,
+  type BrowserInput,
   type ServerMessage,
 } from './protocol';
 import type { Display, Scene, StoredWall, Viewport, WallState, Zone } from './types';
@@ -39,9 +40,21 @@ export interface RoomHost {
   connections(): Conn[];
   /** Store connection metadata (the Durable Object keeps it on the socket). */
   setMeta(conn: Conn, meta: ConnMeta): void;
+  /** A browser running on the server, when the host has one (the self-hosted server). */
+  browser?: ServerBrowser;
   /** Save the wall. Called after every change; the host may debounce. */
   persist(wall: StoredWall): void;
   now(): number;
+}
+
+/** Pages rendered by a browser on the server, offered to the wall as shares. */
+export interface ServerBrowser {
+  open(shareId: string, url: string, width: number, height: number): void;
+  navigate(shareId: string, url?: string, action?: 'back' | 'forward' | 'reload'): void;
+  input(shareId: string, input: BrowserInput): void;
+  close(shareId: string): void;
+  /** A connection wants the page's frames (renewed every few seconds). */
+  watch(shareId: string, connId: string): void;
 }
 
 export const MAX_DISPLAYS = 64;
@@ -96,7 +109,15 @@ export class Room {
     s.aliases ??= {};
     // Shares and online flags belong to live connections only.
     const live = host.connections();
-    for (const sh of Object.values(s.shares)) if (!live.some((c) => c.id === sh.connId)) delete s.shares[sh.id];
+    for (const sh of Object.values(s.shares)) {
+      if (sh.source === 'browser') {
+        // Pages of the server's browser come back after a restart (with their logins, from its profile).
+        if (host.browser) host.browser.open(sh.id, sh.url ?? 'about:blank', sh.width ?? 1920, sh.height ?? 1080);
+        else delete s.shares[sh.id];
+      } else if (!live.some((c) => c.id === sh.connId)) {
+        delete s.shares[sh.id];
+      }
+    }
     const screens = new Set(live.filter((c) => c.meta.role === 'screen').map((c) => c.meta.displayId));
     for (const d of Object.values(s.displays)) d.online = screens.has(d.id);
   }
@@ -118,6 +139,14 @@ export class Room {
       return this.host.send(conn, { type: 'error', message: 'Invalid message: ' + parsed.error.issues[0]?.message });
     }
     this.dispatch(conn, parsed.data);
+  }
+
+  /** The server browser's page moved to another address (link clicked): remember it for restarts. */
+  browserNavigated(shareId: string, url: string): void {
+    const sh = this.state.shares[shareId];
+    if (sh?.source !== 'browser' || sh.url === url || !/^https?:/.test(url)) return;
+    sh.url = url;
+    this.changed();
   }
 
   /** A connection closed. */
@@ -162,6 +191,10 @@ export class Room {
     if (msg.type === 'rtc') {
       // Signalling only between a share's sender and its viewers.
       const share = this.state.shares[msg.shareId];
+      if (share?.source === 'browser') {
+        if (msg.to === share.connId && conn.meta.role !== 'pending' && msg.data.kind === 'relay') this.host.browser?.watch(share.id, conn.id);
+        return;
+      }
       const to = this.host.connections().find((c) => c.id === msg.to);
       if (!share || !to || to.meta.role === 'pending' || conn.meta.role === 'pending') return;
       if (share.connId !== conn.id && share.connId !== to.id) return;
@@ -317,9 +350,55 @@ export class Room {
         return this.changed();
       }
       case 'share.stop': {
-        if (!this.state.shares[msg.shareId]) return;
+        const sh = this.state.shares[msg.shareId];
+        if (!sh) return;
+        if (sh.source === 'browser') this.host.browser?.close(sh.id);
         delete this.state.shares[msg.shareId];
         return this.changed();
+      }
+      case 'browser.open': {
+        if (!this.host.browser) {
+          return this.host.send(conn, { type: 'error', message: 'The server browser is only available on the self-hosted (Docker/LAN) server' });
+        }
+        const shares = this.state.shares;
+        if (!shares[msg.shareId] && Object.keys(shares).length >= MAX_SHARES) {
+          return this.host.send(conn, { type: 'error', message: `At most ${MAX_SHARES} live shares` });
+        }
+        let label = msg.label;
+        if (!label) {
+          try {
+            label = new (globalThis as unknown as { URL: new (u: string) => { hostname: string } }).URL(msg.url).hostname;
+          } catch {
+            label = 'Page';
+          }
+        }
+        shares[msg.shareId] = {
+          id: msg.shareId,
+          label,
+          connId: `server:${msg.shareId}`,
+          startedAt: now,
+          source: 'browser',
+          url: msg.url,
+          width: msg.width,
+          height: msg.height,
+        };
+        this.host.browser.open(msg.shareId, msg.url, msg.width, msg.height);
+        return this.changed();
+      }
+      case 'browser.navigate': {
+        const sh = this.state.shares[msg.shareId];
+        if (sh?.source !== 'browser') return;
+        this.host.browser?.navigate(sh.id, msg.url, msg.action);
+        if (msg.url) {
+          sh.url = msg.url;
+          return this.changed();
+        }
+        return;
+      }
+      case 'browser.input': {
+        const sh = this.state.shares[msg.shareId];
+        if (sh?.source === 'browser') this.host.browser?.input(sh.id, msg.input);
+        return;
       }
       case 'display.reassign': {
         const err = this.reassign(msg.displayId, msg.toId);

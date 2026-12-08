@@ -56,6 +56,13 @@ can span several monitors. Each zone has its own content; the whole-wall content
   `--unsafely-treat-insecure-origin-as-secure=http://<server-ip>:8080`. The screens need nothing special. Keep the
   control panel open while sharing; if it closes, the zone shows "not live" and **Share again here** restarts it in
   the same place. The sharing computer encodes one stream per screen, so many screens on one share need a decent CPU.
+- **Browser on the server** (self-hosted server / Docker only): the server opens the page in its own Chromium and
+  sends the picture to the screens, so the screens never open the site and nothing has to stay open on your computer.
+  In **Live share → Browser on the server** enter the address and press **Open on the server**; **Control** opens the
+  page in the panel, where you click, scroll and type (log in to Google and co. once, the server's browser profile in
+  `DATA_DIR/browser-profile` keeps the login). Pages come back after a restart. The Docker image includes Chromium;
+  without Docker the server uses an installed Chrome/Chromium if it finds one (or the path in `KASHI_BROWSER`).
+  Not available on Cloudflare: Workers cannot run a browser, use the tab share there.
 - **Saved scenes**: save the current zones and their content under a name and load it later to switch the whole wall
   at once (videos and tickers restart).
 
@@ -152,6 +159,7 @@ Without Compose: `docker run -d -p 8080:8080 -v kashi-data:/data ghcr.io/nos486/
 | `PUBLIC_URL`    | auto (LAN IPs) | Address shown in join links / QR code           |
 | `KASHI_ADMIN_USER` / `KASHI_ADMIN_PASSWORD` | `admin` / `admin` | Admin account created on first start |
 | `TLS_CERT` / `TLS_KEY` | none | Paths to a certificate and key: serve over **https** (needed for live sharing from other PCs) |
+| `KASHI_BROWSER` | auto | Chromium for the server browser: a path, `auto` (look for Chrome/Chromium), or `off` |
 | `ICE_SERVERS`   | `[]`           | WebRTC STUN/TURN servers as JSON, e.g. `[{"urls":"stun:stun.example.org:3478"}]`; not needed on a LAN |
 
 A self-signed certificate for the LAN is enough (each browser asks once to accept it):

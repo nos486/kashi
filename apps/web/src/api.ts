@@ -52,6 +52,8 @@ export interface ServerInfo {
   maxUploadMb: number;
   lanUrls: string[];
   iceServers?: RTCIceServer[];
+  /** The self-hosted server can render pages in its own browser. */
+  serverBrowser?: boolean;
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
