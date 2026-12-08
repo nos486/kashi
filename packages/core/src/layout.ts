@@ -139,3 +139,52 @@ export function placeNewNode(state: Pick<WallState, 'displays' | 'nodes'>): { x:
   const b = canvasBounds(state);
   return { x: b.x + b.w + 20, y: b.y };
 }
+
+/**
+ * After a display grew (size or bezel), move whatever now overlaps it just
+ * far enough to touch again: other PCs move as a group, monitors of the same
+ * PC move alone. Overlaps are resolved along the axis with the smaller
+ * overlap, away from the grown display.
+ */
+export function pushApart(state: Pick<WallState, 'displays' | 'nodes'>, displayId: string): void {
+  const d = state.displays[displayId];
+  if (!d) return;
+  const a = outerRect(d, state.nodes[d.nodeId]);
+  const push = (rects: Rect[]): { dx: number; dy: number } => {
+    let dx = 0;
+    let dy = 0;
+    for (const r of rects) {
+      const ox = Math.min(a.x + a.w, r.x + r.w) - Math.max(a.x, r.x);
+      const oy = Math.min(a.y + a.h, r.y + r.h) - Math.max(a.y, r.y);
+      if (ox <= 0.01 || oy <= 0.01) continue;
+      if (ox <= oy) {
+        const dir = r.x + r.w / 2 >= a.x + a.w / 2 ? 1 : -1;
+        if (Math.abs(ox) > Math.abs(dx)) dx = dir * ox;
+      } else {
+        const dir = r.y + r.h / 2 >= a.y + a.h / 2 ? 1 : -1;
+        if (Math.abs(oy) > Math.abs(dy)) dy = dir * oy;
+      }
+    }
+    return { dx, dy };
+  };
+  // Monitors of the same PC.
+  for (const o of Object.values(state.displays)) {
+    if (o.id === d.id || o.nodeId !== d.nodeId) continue;
+    const { dx, dy } = push([outerRect(o, state.nodes[o.nodeId])]);
+    if (dx || dy) {
+      o.x += dx;
+      o.y += dy;
+      o.manual = true;
+    }
+  }
+  // Other PCs, as a whole.
+  for (const n of Object.values(state.nodes)) {
+    if (n.id === d.nodeId) continue;
+    const rects = Object.values(state.displays)
+      .filter((o) => o.nodeId === n.id)
+      .map((o) => outerRect(o, n));
+    const { dx, dy } = push(rects);
+    n.x += dx;
+    n.y += dy;
+  }
+}

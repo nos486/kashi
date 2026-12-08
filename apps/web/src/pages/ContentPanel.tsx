@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { videoPosition, type ClientMessage, type ClockSync, type Fit, type SceneInput, type SceneKind, type WallState } from '@kashi/core';
+import { videoPosition, type TestPattern, type ClientMessage, type ClockSync, type Fit, type SceneInput, type SceneKind, type WallState } from '@kashi/core';
 import { api, type ServerInfo } from '../api';
 
 interface Props {
@@ -41,12 +41,7 @@ export function ContentPanel({ state, send, clock, code, info }: Props) {
       {kind === 'image' && <MediaForm kind="image" show={show} code={code} info={info} />}
       {kind === 'video' && <MediaForm kind="video" show={show} code={code} info={info} />}
       {kind === 'clock' && <ClockForm show={show} />}
-      {kind === 'testpattern' && (
-        <div className="form">
-          <p className="muted">Grid, diagonals and a circle across the whole wall. Straight lines that break between monitors show where the layout needs fixing. The red bar shows timing differences.</p>
-          <button className="primary" onClick={() => show({ kind: 'testpattern' })}>Show on wall</button>
-        </div>
-      )}
+      {kind === 'testpattern' && <TestPatternForm show={show} current={current.kind === 'testpattern' ? current.pattern : undefined} />}
       {kind === 'blank' && (
         <div className="form">
           <button className="primary" onClick={() => show({ kind: 'blank' })}>Blank the wall</button>
@@ -54,6 +49,33 @@ export function ContentPanel({ state, send, clock, code, info }: Props) {
       )}
 
       {current.kind === 'video' && <VideoTransport state={state} send={send} clock={clock} />}
+    </div>
+  );
+}
+
+const PATTERN_INFO: { id: TestPattern; label: string; help: string }[] = [
+  { id: 'grid', label: 'Grid', help: '50 mm grid, diagonals and a circle. The red bar shows timing differences between screens.' },
+  { id: 'crosshair', label: 'Rings', help: 'Rings every few cm around the wall centre. Round rings mean the sizes are right; broken rings show which monitor is off.' },
+  { id: 'lines', label: 'Lines', help: 'Horizontal lines every 10 mm and 45° stripes. A step at a seam shows exactly how many mm a monitor is shifted.' },
+  { id: 'rulers', label: 'Rulers', help: 'Millimetre rulers along every monitor edge, in wall coordinates. Numbers on both sides of a seam should continue.' },
+  { id: 'checker', label: 'Checker', help: '10 cm squares. Squares cut by a seam must have the same size on both sides.' },
+  { id: 'colorbars', label: 'Color bars', help: 'Color bars and grey ramps to match brightness and color between monitors.' },
+];
+
+function TestPatternForm({ show, current }: { show: (s: SceneInput) => void; current?: TestPattern }) {
+  const [pattern, setPattern] = useState<TestPattern>(current ?? 'grid');
+  const info = PATTERN_INFO.find((p) => p.id === pattern)!;
+  return (
+    <div className="form">
+      <div className="pattern-grid">
+        {PATTERN_INFO.map((p) => (
+          <button key={p.id} className={`${pattern === p.id ? 'active' : ''} ${current === p.id ? 'live' : ''}`} onClick={() => { setPattern(p.id); show({ kind: 'testpattern', pattern: p.id }); }}>
+            {p.label}
+          </button>
+        ))}
+      </div>
+      <p className="muted">{info.help}</p>
+      <p className="muted small">Tip: select a monitor in the layout and use the arrow keys to nudge it while the pattern is on.</p>
     </div>
   );
 }

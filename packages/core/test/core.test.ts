@@ -197,3 +197,21 @@ describe('auto arrange', () => {
     expect(b.x).toBeCloseTo(a.w);
   });
 });
+
+describe('bezels', () => {
+  it('moves the neighbouring PC when a bezel is added', () => {
+    const { room, connect, send } = makeRoom();
+    send(connect('a'), { type: 'hello', role: 'screen', nodeId: 'pc1', displayKey: '0', viewport: vp() });
+    send(connect('b'), { type: 'hello', role: 'screen', nodeId: 'pc2', displayKey: '0', viewport: vp() });
+    const c = connect('c');
+    send(c, { type: 'hello', role: 'control', token: 'secret' });
+    const w = room.state.displays['pc1:0'].w;
+    send(c, { type: 'node.update', nodeId: 'pc2', patch: { x: w, y: 0 } }); // flush, no bezel
+    send(c, { type: 'display.update', displayId: 'pc1:0', patch: { bezel: 10 } });
+    send(c, { type: 'display.update', displayId: 'pc2:0', patch: { bezel: 10 } });
+    // active areas now 2 x 10 mm apart: the picture "continues behind" both frames
+    const { pc1, pc2 } = room.state.nodes;
+    expect(pc2.x - pc1.x).toBeCloseTo(w + 20);
+    expect(pc2.y - pc1.y).toBeCloseTo(0);
+  });
+});

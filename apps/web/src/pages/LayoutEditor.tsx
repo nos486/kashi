@@ -214,7 +214,14 @@ export function LayoutEditor({ state, clock, send, selected, onSelect, singleMod
               className={`mon ${d.online ? '' : 'offline'} ${isSel ? 'selected' : ''}`}
               onPointerDown={(e) => startDrag(e, d.id)}
             >
-              {d.bezel > 0 && <rect x={o.x} y={o.y} width={o.w} height={o.h} rx={3} className="bezel" />}
+              {d.bezel > 0 && (
+                // A frame around the screen; the inside stays clear so the preview shows through.
+                <path
+                  className="bezel"
+                  fillRule="evenodd"
+                  d={`M${o.x} ${o.y}h${o.w}v${o.h}h${-o.w}Z M${r.x} ${r.y}v${r.h}h${r.w}v${-r.h}Z`}
+                />
+              )}
               <rect
                 x={r.x}
                 y={r.y}

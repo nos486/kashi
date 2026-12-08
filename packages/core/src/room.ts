@@ -11,7 +11,7 @@ import {
   type ServerMessage,
 } from './protocol';
 import type { Display, Scene, StoredWall, WallState } from './types';
-import { autoArrangeNode, displaySize, NODE_COLORS, placeNewNode } from './layout';
+import { autoArrangeNode, displaySize, NODE_COLORS, placeNewNode, pushApart } from './layout';
 import { randomCode } from './random';
 import { applyVideoAction, VIDEO_START_DELAY_MS } from './video';
 
@@ -157,6 +157,8 @@ export class Room {
           Object.assign(d, displaySize(d, d.viewport));
           this.arrange(d.nodeId);
         }
+        // A bigger bezel or screen must not overlap its neighbours: move them out of the way.
+        if (['bezel', 'w', 'h', 'diagonalIn'].some((k) => k in msg.patch)) pushApart(this.state, d.id);
         return this.changed();
       }
       case 'display.remove': {
@@ -210,7 +212,7 @@ export class Room {
       case 'video':
         return { ...input, startedAt: now + VIDEO_START_DELAY_MS, paused: false, pausedAt: 0 };
       case 'testpattern':
-        return { kind: 'testpattern', startedAt: now };
+        return { kind: 'testpattern', pattern: input.pattern, startedAt: now };
       default:
         return input;
     }

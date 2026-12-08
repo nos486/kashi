@@ -105,8 +105,12 @@ export interface VideoScene {
   audioDisplayId: string | null;
 }
 
+export const TEST_PATTERNS = ['grid', 'crosshair', 'lines', 'rulers', 'checker', 'colorbars'] as const;
+export type TestPattern = (typeof TEST_PATTERNS)[number];
+
 export interface TestPatternScene {
   kind: 'testpattern';
+  pattern: TestPattern;
   startedAt: number;
 }
 
