@@ -1,0 +1,44 @@
+# Run Kashi.
+#
+#   docker compose up -d               -> run the released image (pulled, or loaded offline) on http://localhost:8080
+#   docker compose up -d --build       -> build the image from this source instead
+#   docker compose up dev              -> hot-reload development on http://localhost:5173
+#
+# Pick a version with KASHI_VERSION (default: latest), e.g. KASHI_VERSION=0.1.0 docker compose up -d
+#
+# Other PCs on your network open http://<this-pc-ip>:8080 (or :5173 in dev).
+
+services:
+  kashi:
+    image: ghcr.io/nos486/kashi:${KASHI_VERSION:-latest}
+    build: .
+    pull_policy: missing
+    ports:
+      - "8080:8080"
+    volumes:
+      - kashi-data:/data
+    environment:
+      # Address shown to screens in the control panel; set it to this PC's LAN address,
+      # because inside Docker the server cannot see the host's IP.
+      PUBLIC_URL: ${PUBLIC_URL:-}
+    restart: unless-stopped
+
+  dev:
+    profiles: ["dev"]
+    image: node:22-alpine
+    working_dir: /app
+    command: sh -c "npm install --no-audit --no-fund && npm run dev"
+    ports:
+      - "5173:5173" # web app (Vite, hot reload)
+      - "8080:8080" # API / WebSocket server
+    volumes:
+      - .:/app
+      - dev-node-modules:/app/node_modules
+      - dev-data:/app/apps/server/data
+    environment:
+      CHOKIDAR_USEPOLLING: "true"
+
+volumes:
+  kashi-data:
+  dev-node-modules:
+  dev-data:
