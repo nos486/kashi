@@ -29,7 +29,7 @@ import {
   type WallState,
 } from '@kashi/core';
 import { mediaUrl } from '../api';
-import { useShareStream } from '../rtc';
+import { useShareView } from '../rtc';
 
 export interface StageProps {
   state: WallState;
@@ -591,7 +591,7 @@ function WebLayer(props: LayerProps & { scene: WebScene }) {
 
 function ShareLayer(props: LayerProps & { scene: ShareScene }) {
   const { scene, view, width, bounds, state } = props;
-  const stream = useShareStream(scene.shareId);
+  const { stream, frame, status } = useShareView(scene.shareId);
   const ref = useRef<HTMLVideoElement>(null);
   useEffect(() => {
     const v = ref.current;
@@ -601,12 +601,14 @@ function ShareLayer(props: LayerProps & { scene: ShareScene }) {
   }, [stream]);
   const live = !!state.shares?.[scene.shareId];
   const s = width / view.w;
+  const fontSize = Math.max(10, Math.min(bounds.h * 0.05, bounds.w * 0.035) * s);
   return (
     <WorldBox view={view} width={width} bounds={bounds}>
-      <video ref={ref} className="media" style={{ objectFit: fitCss(scene.fit) }} muted autoPlay playsInline />
-      {!stream && (
-        <div className="text-center share-wait" style={{ fontSize: Math.max(10, Math.min(bounds.h * 0.06, bounds.w * 0.04) * s) }}>
-          {live ? 'Connecting to the shared screen…' : 'Shared screen is not live'}
+      <video ref={ref} className="media" style={{ objectFit: fitCss(scene.fit), display: stream ? 'block' : 'none' }} muted autoPlay playsInline />
+      {!stream && frame && <img className="media" src={frame} style={{ objectFit: fitCss(scene.fit) }} alt="" draggable={false} />}
+      {!stream && !frame && (
+        <div className="text-center share-wait" style={{ fontSize }}>
+          {!live ? 'Shared screen is not live' : status === 'relay' ? 'Receiving the shared screen through the server…' : 'Connecting to the shared screen…'}
         </div>
       )}
     </WorldBox>

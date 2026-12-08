@@ -92,7 +92,7 @@ const rectSchema = z.object({
 });
 
 export const rtcDataSchema = z.object({
-  kind: z.enum(['want', 'offer', 'answer', 'bye']),
+  kind: z.enum(['want', 'offer', 'answer', 'bye', 'relay']),
   sdp: z.string().max(200000).optional(),
 });
 export type RtcData = z.infer<typeof rtcDataSchema>;
@@ -164,6 +164,8 @@ const commandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('share.stop'), shareId: id }),
   /** WebRTC signalling, relayed to one connection. */
   z.object({ type: z.literal('rtc'), to: id, shareId: id, data: rtcDataSchema }),
+  /** Fallback when WebRTC cannot connect: the sharer sends JPEG frames through the server. */
+  z.object({ type: z.literal('share.frame'), shareId: id, to: z.array(id).max(64), jpeg: z.string().max(1_400_000) }),
   /** Put the screen now shown in `displayId` into the saved slot `toId` (null: make it a new screen). */
   z.object({ type: z.literal('display.reassign'), displayId: displayRef, toId: displayRef.nullable() }),
   z.object({ type: z.literal('identify') }),
@@ -187,4 +189,5 @@ export type ServerMessage =
   | { type: 'pong'; t0: number; t1: number }
   | { type: 'identify'; until: number }
   | { type: 'rtc'; from: string; shareId: string; data: RtcData }
+  | { type: 'share.frame'; shareId: string; jpeg: string }
   | { type: 'error'; message: string; fatal?: boolean };

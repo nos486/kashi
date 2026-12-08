@@ -33,6 +33,8 @@ export interface Conn {
 
 export interface RoomHost {
   send(conn: Conn, msg: ServerMessage): void;
+  /** Send an already serialised message (used to fan out big frames without re-encoding). */
+  sendRaw?(conn: Conn, data: string): void;
   /** All currently open connections of this wall. */
   connections(): Conn[];
   /** Store connection metadata (the Durable Object keeps it on the socket). */
@@ -164,6 +166,20 @@ export class Room {
       if (!share || !to || to.meta.role === 'pending' || conn.meta.role === 'pending') return;
       if (share.connId !== conn.id && share.connId !== to.id) return;
       return this.host.send(to, { type: 'rtc', from: conn.id, shareId: msg.shareId, data: msg.data });
+    }
+
+    if (msg.type === 'share.frame') {
+      const share = this.state.shares[msg.shareId];
+      if (!share || share.connId !== conn.id) return;
+      const targets = new Set(msg.to);
+      const out: ServerMessage = { type: 'share.frame', shareId: msg.shareId, jpeg: msg.jpeg };
+      const raw = this.host.sendRaw ? JSON.stringify(out) : '';
+      for (const c of this.host.connections()) {
+        if (!targets.has(c.id) || c.meta.role === 'pending') continue;
+        if (this.host.sendRaw) this.host.sendRaw(c, raw);
+        else this.host.send(c, out);
+      }
+      return;
     }
 
     if (conn.meta.role === 'screen' && msg.type === 'viewport') {
