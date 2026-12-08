@@ -196,6 +196,34 @@ export class Room {
         for (const c of this.host.connections()) this.host.send(c, { type: 'identify', until });
         return;
       }
+      case 'calibrate': {
+        this.state.calibration = msg.round === null ? null : { round: msg.round };
+        return this.changed();
+      }
+      case 'layout.apply': {
+        // Absolute canvas rectangles (e.g. from camera calibration): each PC's
+        // origin becomes the top-left of its monitors, monitors are relative to it.
+        const byNode = new Map<string, typeof msg.displays>();
+        for (const r of msg.displays) {
+          const d = this.state.displays[r.id];
+          if (!d) continue;
+          byNode.set(d.nodeId, [...(byNode.get(d.nodeId) ?? []), r]);
+        }
+        for (const [nodeId, rects] of byNode) {
+          const node = this.state.nodes[nodeId];
+          if (!node) continue;
+          // Monitors of this PC that were not measured keep their place on the canvas.
+          const others = Object.values(this.state.displays).filter((d) => d.nodeId === nodeId && !rects.some((r) => r.id === d.id));
+          const abs = others.map((d) => ({ d, x: node.x + d.x, y: node.y + d.y }));
+          node.x = Math.min(...rects.map((r) => r.x));
+          node.y = Math.min(...rects.map((r) => r.y));
+          for (const r of rects) {
+            Object.assign(this.state.displays[r.id], { x: r.x - node.x, y: r.y - node.y, w: r.w, h: r.h, manual: true });
+          }
+          for (const o of abs) Object.assign(o.d, { x: o.x - node.x, y: o.y - node.y });
+        }
+        return this.changed();
+      }
       case 'wall.rename': {
         this.state.name = msg.name;
         return this.changed();

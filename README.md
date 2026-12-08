@@ -34,8 +34,10 @@ around it, so both behave the same.
 2. On every monitor of every PC, open the join link (or the home page and type the code) in **Chrome or Edge** and click
    **Start fullscreen**. On a PC with several monitors, **Open on all monitors** opens a window on each one.
 3. In the control panel, drag the PC groups next to each other. Enter each monitor's diagonal (inches) or size (mm) and
-   bezel for a perfect fit. **Identify screens** shows each monitor's name on the real screen, and the **Test pattern**
-   shows straight lines across the wall that reveal layout errors.
+   bezel for a perfect fit, or let a phone do it: **Calibrate** turns every screen a different colour, you take a photo
+   of the wall and Kashi measures every monitor's position and size from it (enter one monitor's diagonal first for real
+   millimetres; more than 6 screens take a few photos). **Identify screens** shows each monitor's name on the real
+   screen, and the **Test patterns** (grid, rings, lines, rulers, checker, color bars) reveal layout errors.
 4. Pick content: balls demo, text (static or ticker), image, video, clock.
 
 Walls are saved on the server. The dashboard lists them; **Delete** removes a wall for good, together with its uploaded
