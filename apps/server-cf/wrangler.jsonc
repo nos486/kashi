@@ -8,9 +8,16 @@
 
   // One Durable Object per wall. SQLite-backed classes work on the free plan.
   "durable_objects": {
-    "bindings": [{ "name": "WALLS", "class_name": "WallRoom" }]
+    "bindings": [
+      { "name": "WALLS", "class_name": "WallRoom" },
+      // Admin account and the list of walls.
+      { "name": "REGISTRY", "class_name": "Registry" }
+    ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["WallRoom"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["WallRoom"] },
+    { "tag": "v2", "new_sqlite_classes": ["Registry"] }
+  ],
 
   "vars": {
     // Comma separated origins allowed to call the API (your Cloudflare Pages URL). "*" allows any.

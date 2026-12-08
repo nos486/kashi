@@ -6,3 +6,4 @@ export * from './random';
 export * from './balls';
 export * from './room';
 export * from './video';
+export * from './auth';

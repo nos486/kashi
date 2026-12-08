@@ -9,8 +9,33 @@ const configured = (import.meta.env.VITE_KASHI_SERVER as string | undefined)?.re
 
 export const SERVER = configured || window.location.origin;
 
-export function wsUrl(code: string): string {
-  return SERVER.replace(/^http/, 'ws') + `/ws/${encodeURIComponent(code)}`;
+export function wsUrl(code: string, withSession = false): string {
+  const base = SERVER.replace(/^http/, 'ws') + `/ws/${encodeURIComponent(code)}`;
+  const s = session.get();
+  return withSession && s ? `${base}?session=${encodeURIComponent(s)}` : base;
+}
+
+// ---- admin session (kept in this browser)
+
+const SESSION_KEY = 'kashi.session';
+const listeners = new Set<() => void>();
+export const session = {
+  get: () => localStorage.getItem(SESSION_KEY),
+  set: (s: string | null) => {
+    if (s) localStorage.setItem(SESSION_KEY, s);
+    else localStorage.removeItem(SESSION_KEY);
+    listeners.forEach((l) => l());
+  },
+  subscribe: (l: () => void) => {
+    listeners.add(l);
+    return () => void listeners.delete(l);
+  },
+};
+
+export class HttpError extends Error {
+  constructor(message: string, public status: number) {
+    super(message);
+  }
 }
 
 /** Turn a media path stored in the scene ("/media/x.mp4") into a URL. */
@@ -28,29 +53,51 @@ export interface ServerInfo {
   lanUrls: string[];
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(SERVER + path, init);
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  const s = session.get();
+  if (s) headers.set('authorization', `Bearer ${s}`);
+  if (init.body && !headers.has('content-type')) headers.set('content-type', 'application/json');
+  const res = await fetch(SERVER + path, { ...init, headers });
   const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`);
+  if (res.status === 401 && s && path !== '/api/login') session.set(null);
+  if (!res.ok) throw new HttpError(body.error ?? `HTTP ${res.status}`, res.status);
   return body as T;
+}
+
+export interface Me {
+  username: string;
+  defaultPassword: boolean;
+}
+
+export interface WallSummary {
+  code: string;
+  name: string;
+  createdAt: number;
+  displays?: number;
+  online?: number;
 }
 
 export const api = {
   info: () => request<ServerInfo>('/api/info'),
+  login: (username: string, password: string) =>
+    request<Me & { session: string }>('/api/login', { method: 'POST', body: JSON.stringify({ username, password }) }),
+  logout: () => request('/api/logout', { method: 'POST' }),
+  me: () => request<Me>('/api/me'),
+  changeAccount: (currentPassword: string, username: string, newPassword: string) =>
+    request<Me>('/api/account', { method: 'POST', body: JSON.stringify({ currentPassword, username, newPassword }) }),
+  walls: () => request<{ walls: WallSummary[] }>('/api/walls').then((r) => r.walls),
+  deleteWall: (code: string) => request(`/api/walls/${encodeURIComponent(code)}`, { method: 'DELETE' }),
   createWall: (name: string) =>
-    request<{ code: string; token: string }>('/api/walls', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ name }),
-    }),
+    request<{ code: string; token: string }>('/api/walls', { method: 'POST', body: JSON.stringify({ name }) }),
   wall: (code: string) => request<{ code: string; name: string }>(`/api/walls/${encodeURIComponent(code)}`),
-  upload: (code: string, token: string, file: File, onProgress?: (p: number) => void) =>
+  upload: (code: string, file: File, onProgress?: (p: number) => void) =>
     new Promise<{ url: string }>((resolve, reject) => {
       // XHR instead of fetch so we can show upload progress.
       const xhr = new XMLHttpRequest();
       xhr.open('POST', `${SERVER}/api/walls/${encodeURIComponent(code)}/media`);
       xhr.setRequestHeader('content-type', file.type || 'application/octet-stream');
-      xhr.setRequestHeader('x-kashi-token', token);
+      xhr.setRequestHeader('authorization', `Bearer ${session.get() ?? ''}`);
       xhr.upload.onprogress = (e) => e.lengthComputable && onProgress?.(e.loaded / e.total);
       xhr.onload = () => {
         let body: any = {};
@@ -62,30 +109,6 @@ export const api = {
       xhr.onerror = () => reject(new Error('Network error'));
       xhr.send(file);
     }),
-};
-
-// ---- things remembered in this browser
-
-const TOKEN_KEY = (code: string) => `kashi.token.${code}`;
-export const tokens = {
-  get: (code: string) => localStorage.getItem(TOKEN_KEY(code)),
-  set: (code: string, token: string) => {
-    localStorage.setItem(TOKEN_KEY(code), token);
-    const walls = new Set(tokens.walls());
-    walls.add(code);
-    localStorage.setItem('kashi.walls', JSON.stringify([...walls]));
-  },
-  walls: (): string[] => {
-    try {
-      return JSON.parse(localStorage.getItem('kashi.walls') ?? '[]');
-    } catch {
-      return [];
-    }
-  },
-  forget: (code: string) => {
-    localStorage.removeItem(TOKEN_KEY(code));
-    localStorage.setItem('kashi.walls', JSON.stringify(tokens.walls().filter((c) => c !== code)));
-  },
 };
 
 /** One id per PC (browser profile): all windows of this browser belong to the same node. */

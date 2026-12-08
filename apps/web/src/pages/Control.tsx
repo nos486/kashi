@@ -2,7 +2,8 @@
  * Control panel for the wall's owner: arrange the screens and choose what they show.
  */
 import { useEffect, useState } from 'react';
-import { api, tokens, type ServerInfo } from '../api';
+import { api, type ServerInfo } from '../api';
+import { LoginForm, useSession } from '../auth';
 import { navigate } from '../router';
 import { useWall } from '../useWall';
 import { LayoutEditor, type Selection } from './LayoutEditor';
@@ -14,22 +15,19 @@ import { Logo } from './Home';
 type Tab = 'content' | 'screen' | 'connect';
 
 export function Control({ code }: { code: string }) {
-  // A control link can carry the token in the hash: /w/CODE/control#t=TOKEN
-  const [token, setToken] = useState(() => {
-    const fromHash = new URLSearchParams(location.hash.slice(1)).get('t');
-    if (fromHash) {
-      tokens.set(code, fromHash);
-      history.replaceState(null, '', location.pathname);
-    }
-    return tokens.get(code);
-  });
-
-  if (!token) return <TokenPrompt code={code} onToken={(t) => (tokens.set(code, t), setToken(t))} />;
-  return <ControlPanel code={code} token={token} onBadToken={() => (tokens.forget(code), setToken(null))} />;
+  const sess = useSession();
+  if (!sess) {
+    return (
+      <div className="screen-msg">
+        <LoginForm />
+      </div>
+    );
+  }
+  return <ControlPanel key={sess} code={code} />;
 }
 
-function ControlPanel({ code, token, onBadToken }: { code: string; token: string; onBadToken: () => void }) {
-  const wall = useWall(code, () => ({ type: 'hello', role: 'control', token }));
+function ControlPanel({ code }: { code: string }) {
+  const wall = useWall(code, () => ({ type: 'hello', role: 'control' }), { admin: true });
   const { state, send, clock } = wall;
   const [selected, setSelected] = useState<Selection>(null);
   const [tab, setTab] = useState<Tab>('content');
@@ -53,8 +51,8 @@ function ControlPanel({ code, token, onBadToken }: { code: string; token: string
       <div className="screen-msg">
         <h1>Cannot control wall {code}</h1>
         <p>{wall.error}</p>
-        <button className="primary" onClick={onBadToken}>
-          Enter another token
+        <button className="primary" onClick={() => navigate('/')}>
+          Back to walls
         </button>
       </div>
     );
@@ -119,33 +117,12 @@ function ControlPanel({ code, token, onBadToken }: { code: string; token: string
             </button>
           </nav>
           <div className="tab-body">
-            {tab === 'content' && <ContentPanel state={state} send={send} clock={clock} code={code} token={token} info={info} />}
+            {tab === 'content' && <ContentPanel state={state} send={send} clock={clock} code={code} info={info} />}
             {tab === 'screen' && <Inspector state={state} send={send} selected={selected} onSelect={setSelected} />}
-            {tab === 'connect' && <ConnectPanel code={code} token={token} info={info} />}
+            {tab === 'connect' && <ConnectPanel code={code} info={info} />}
           </div>
         </aside>
       </main>
-    </div>
-  );
-}
-
-function TokenPrompt({ code, onToken }: { code: string; onToken: (t: string) => void }) {
-  const [t, setT] = useState('');
-  return (
-    <div className="screen-msg">
-      <h1>Control wall {code}</h1>
-      <p>This browser does not have the owner key for this wall. Open the control link from the device that created it, or paste the key.</p>
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          const v = t.trim();
-          const m = v.match(/#t=([^&]+)/);
-          if (v) onToken(m ? decodeURIComponent(m[1]) : v);
-        }}
-      >
-        <input placeholder="Owner key or control link" value={t} onChange={(e) => setT(e.target.value)} />
-        <button className="primary">Continue</button>
-      </form>
     </div>
   );
 }

@@ -8,7 +8,7 @@
  */
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createWriteStream, existsSync } from 'node:fs';
-import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { networkInterfaces } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +16,10 @@ import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
 import { WebSocketServer, type WebSocket } from 'ws';
 import {
+  Auth,
+  AuthError,
+  bearer,
+  createAuth,
   createWall,
   freshCode,
   isValidCode,
@@ -23,7 +27,9 @@ import {
   randomId,
   Room,
   type Conn,
+  type AuthData,
   type StoredWall,
+  type WallSummary,
 } from '@kashi/core';
 import { serveFile, MIME } from './static';
 
@@ -38,6 +44,38 @@ const VERSION = process.env.KASHI_VERSION ?? '0.1.0';
 
 const WALLS_DIR = join(DATA_DIR, 'walls');
 const MEDIA_DIR = join(DATA_DIR, 'media');
+const AUTH_FILE = join(DATA_DIR, 'auth.json');
+
+// ---------------------------------------------------------------- admin account
+
+let auth: Auth;
+
+async function loadAuth(): Promise<Auth> {
+  let data: AuthData;
+  try {
+    data = JSON.parse(await readFile(AUTH_FILE, 'utf8'));
+  } catch {
+    // First start: admin/admin unless KASHI_ADMIN_USER / KASHI_ADMIN_PASSWORD say otherwise.
+    data = await createAuth(process.env.KASHI_ADMIN_USER || undefined, process.env.KASHI_ADMIN_PASSWORD || undefined);
+    await writeFile(AUTH_FILE, JSON.stringify(data, null, 2), { mode: 0o600 });
+    console.log(`  Created admin account "${data.username}"${data.isDefault ? ' with the default password "admin". Change it after logging in.' : '.'}`);
+  }
+  return new Auth(data, async (d) => {
+    const tmp = `${AUTH_FILE}.tmp`;
+    await writeFile(tmp, JSON.stringify(d, null, 2), { mode: 0o600 });
+    await rename(tmp, AUTH_FILE);
+  });
+}
+
+function sessionOf(req: IncomingMessage, url?: URL): string | null {
+  return bearer(req.headers.authorization) ?? url?.searchParams.get('session') ?? null;
+}
+
+function requireAdmin(req: IncomingMessage, res: ServerResponse): boolean {
+  if (auth.check(sessionOf(req))) return true;
+  json(res, 401, { error: 'Please log in' });
+  return false;
+}
 
 function findWebDir(): string {
   for (const p of [join(here, 'web'), join(here, '../../web/dist'), join(process.cwd(), 'apps/web/dist')]) {
@@ -99,7 +137,57 @@ function scheduleSave(live: LiveWall, wall: StoredWall) {
   live.saveTimer = setTimeout(() => void saveWall(wall), 500);
 }
 
+const deletedWalls = new Set<string>();
+
+async function listWalls(): Promise<WallSummary[]> {
+  const files = (await readdir(WALLS_DIR).catch(() => [])).filter((f) => f.endsWith('.json'));
+  const out: WallSummary[] = [];
+  for (const f of files) {
+    const code = f.slice(0, -5);
+    const live = walls.get(code);
+    let state = live?.room.state;
+    if (!state) {
+      try {
+        state = (JSON.parse(await readFile(join(WALLS_DIR, f), 'utf8')) as StoredWall).state;
+      } catch {
+        continue;
+      }
+    }
+    const ds = Object.values(state.displays);
+    out.push({
+      code,
+      name: state.name,
+      createdAt: state.createdAt,
+      displays: ds.length,
+      online: live ? ds.filter((d) => d.online).length : 0,
+    });
+  }
+  return out.sort((a, b) => b.createdAt - a.createdAt);
+}
+
+/** Delete a wall for good: disconnect its screens, remove its file and its uploads. */
+async function deleteWall(code: string): Promise<boolean> {
+  const live = walls.get(code);
+  const exists = live || existsSync(wallFile(code));
+  if (!exists) return false;
+  deletedWalls.add(code);
+  if (live) {
+    clearTimeout(live.saveTimer);
+    for (const ws of live.sockets.keys()) {
+      ws.send(JSON.stringify({ type: 'error', message: 'This wall was deleted', fatal: true }));
+      ws.close(4404, 'deleted');
+    }
+    walls.delete(code);
+  }
+  await unlink(wallFile(code)).catch(() => {});
+  for (const f of await readdir(MEDIA_DIR).catch(() => [])) {
+    if (f.startsWith(`${code}-`)) await unlink(join(MEDIA_DIR, f)).catch(() => {});
+  }
+  return true;
+}
+
 async function saveWall(wall: StoredWall) {
+  if (deletedWalls.has(wall.state.code)) return;
   const file = wallFile(wall.state.code);
   const tmp = `${file}.${process.pid}.tmp`;
   await writeFile(tmp, JSON.stringify(wall));
@@ -142,7 +230,9 @@ const EXT_BY_TYPE: Record<string, string> = Object.fromEntries(
 async function handleUpload(req: IncomingMessage, res: ServerResponse, code: string) {
   const live = await loadWall(code);
   if (!live) return json(res, 404, { error: 'Wall not found' });
-  if (req.headers['x-kashi-token'] !== live.room.wall.ownerToken) return json(res, 403, { error: 'Wrong owner token' });
+  if (!auth.check(sessionOf(req)) && req.headers['x-kashi-token'] !== live.room.wall.ownerToken) {
+    return json(res, 401, { error: 'Please log in' });
+  }
   const type = String(req.headers['content-type'] ?? '').split(';')[0].trim();
   const ext = EXT_BY_TYPE[type];
   if (!ext || !/^(image|video)\//.test(type)) return json(res, 415, { error: `Unsupported file type: ${type || 'unknown'}` });
@@ -175,12 +265,55 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     return json(res, 200, { name: 'kashi', mode: 'lan', version: VERSION, uploads: true, maxUploadMb: MAX_UPLOAD_MB, lanUrls: lanUrls() });
   }
 
+  // ---- account
+  if (path === '/api/login' && req.method === 'POST') {
+    const body = await readJson(req).catch(() => ({}));
+    try {
+      return json(res, 200, await auth.login(String(body?.username ?? ''), String(body?.password ?? '')));
+    } catch (e) {
+      // Slow down password guessing a little.
+      await new Promise((r) => setTimeout(r, 500));
+      return json(res, e instanceof AuthError ? e.status : 500, { error: (e as Error).message });
+    }
+  }
+  if (path === '/api/logout' && req.method === 'POST') {
+    const s = sessionOf(req);
+    if (s) await auth.logout(s);
+    return json(res, 200, { ok: true });
+  }
+  if (path === '/api/me' && req.method === 'GET') {
+    if (!requireAdmin(req, res)) return;
+    return json(res, 200, auth.me());
+  }
+  if (path === '/api/account' && req.method === 'POST') {
+    const body = await readJson(req).catch(() => ({}));
+    try {
+      const me = await auth.change(
+        sessionOf(req) ?? '',
+        String(body?.currentPassword ?? ''),
+        body?.username === undefined ? undefined : String(body.username),
+        body?.newPassword === undefined ? undefined : String(body.newPassword),
+      );
+      return json(res, 200, me);
+    } catch (e) {
+      return json(res, e instanceof AuthError ? e.status : 500, { error: (e as Error).message });
+    }
+  }
+
+  // ---- walls
+  if (path === '/api/walls' && req.method === 'GET') {
+    if (!requireAdmin(req, res)) return;
+    return json(res, 200, { walls: await listWalls() });
+  }
+
   if (path === '/api/walls' && req.method === 'POST') {
+    if (!requireAdmin(req, res)) return;
     const body = await readJson(req).catch(() => ({}));
     const name = String(body?.name ?? '').slice(0, 80);
     const code = freshCode((c) => walls.has(c) || existsSync(wallFile(c)));
     const token = randomId(24);
     const stored = createWall(code, name, token, Date.now());
+    deletedWalls.delete(code);
     openWall(stored);
     await saveWall(stored);
     return json(res, 201, { code, token });
@@ -191,6 +324,10 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     const code = normalizeCode(wallMatch[1]);
     if (!isValidCode(code)) return json(res, 400, { error: 'Invalid code' });
     if (wallMatch[2] && req.method === 'POST') return handleUpload(req, res, code);
+    if (!wallMatch[2] && req.method === 'DELETE') {
+      if (!requireAdmin(req, res)) return;
+      return (await deleteWall(code)) ? json(res, 200, { ok: true }) : json(res, 404, { error: 'Wall not found' });
+    }
     if (!wallMatch[2] && req.method === 'GET') {
       const live = await loadWall(code);
       return live ? json(res, 200, { code, name: live.room.state.name }) : json(res, 404, { error: 'Wall not found' });
@@ -228,7 +365,9 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
 const wss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
 
 async function onUpgrade(req: IncomingMessage, socket: import('node:stream').Duplex, head: Buffer) {
-  const m = (req.url ?? '').match(/^\/ws\/([^/?#]+)/);
+  const url = new URL(req.url ?? '/', 'http://localhost');
+  const admin = auth.check(url.searchParams.get('session'));
+  const m = url.pathname.match(/^\/ws\/([^/?#]+)/);
   const code = m ? normalizeCode(decodeURIComponent(m[1])) : '';
   const live = isValidCode(code) ? await loadWall(code) : null;
   if (!live) {
@@ -236,7 +375,7 @@ async function onUpgrade(req: IncomingMessage, socket: import('node:stream').Dup
     return socket.destroy();
   }
   wss.handleUpgrade(req, socket, head, (ws) => {
-    const conn: SocketConn = { id: randomId(10), meta: { role: 'pending' }, ws };
+    const conn: SocketConn = { id: randomId(10), meta: { role: 'pending', admin }, ws };
     live.sockets.set(ws, conn);
     let alive = true;
     ws.on('pong', () => (alive = true));
@@ -259,6 +398,7 @@ async function onUpgrade(req: IncomingMessage, socket: import('node:stream').Dup
 
 await mkdir(WALLS_DIR, { recursive: true });
 await mkdir(MEDIA_DIR, { recursive: true });
+auth = await loadAuth();
 
 const server = createServer((req, res) => {
   handle(req, res).catch((err) => {

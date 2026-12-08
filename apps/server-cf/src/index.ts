@@ -8,6 +8,10 @@
  */
 import { DurableObject } from 'cloudflare:workers';
 import {
+  Auth,
+  AuthError,
+  bearer,
+  createAuth,
   createWall,
   isValidCode,
   normalizeCode,
@@ -16,11 +20,17 @@ import {
   Room,
   type Conn,
   type ConnMeta,
+  type AuthData,
   type StoredWall,
+  type WallSummary,
 } from '@kashi/core';
 
 export interface Env {
   WALLS: DurableObjectNamespace<WallRoom>;
+  REGISTRY: DurableObjectNamespace<Registry>;
+  /** Optional first-start admin credentials (default admin/admin). */
+  KASHI_ADMIN_USER?: string;
+  KASHI_ADMIN_PASSWORD?: string;
   MEDIA?: R2Bucket;
   ALLOWED_ORIGINS?: string;
   MAX_UPLOAD_MB?: string;
@@ -56,19 +66,58 @@ export default {
 async function route(req: Request, env: Env, url: URL): Promise<Response> {
   const path = decodeURIComponent(url.pathname);
   const maxUploadMb = Number(env.MAX_UPLOAD_MB ?? 95);
+  const registry = env.REGISTRY.get(env.REGISTRY.idFromName('registry'));
+  const session = bearer(req.headers.get('authorization'));
+  const isAdmin = () => registry.check(session ?? '');
+  const unauthorized = () => json({ error: 'Please log in' }, 401);
 
   if (path === '/' || path === '/api/info') {
     return json({ name: 'kashi', mode: 'cloud', version: VERSION, uploads: !!env.MEDIA, maxUploadMb, lanUrls: [] });
   }
 
+  // ---- account
+  if (path === '/api/login' && req.method === 'POST') {
+    const body = (await req.json().catch(() => ({}))) as { username?: unknown; password?: unknown };
+    const res = await registry.login(String(body.username ?? ''), String(body.password ?? ''));
+    return 'error' in res ? json({ error: res.error }, res.status) : json(res);
+  }
+  if (path === '/api/logout' && req.method === 'POST') {
+    if (session) await registry.logout(session);
+    return json({ ok: true });
+  }
+  if (path === '/api/me' && req.method === 'GET') {
+    const me = await registry.me(session ?? '');
+    return me ? json(me) : unauthorized();
+  }
+  if (path === '/api/account' && req.method === 'POST') {
+    const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+    const res = await registry.change(
+      session ?? '',
+      String(body.currentPassword ?? ''),
+      body.username === undefined ? undefined : String(body.username),
+      body.newPassword === undefined ? undefined : String(body.newPassword),
+    );
+    return 'error' in res ? json({ error: res.error }, res.status) : json(res);
+  }
+
+  // ---- walls
+  if (path === '/api/walls' && req.method === 'GET') {
+    if (!(await isAdmin())) return unauthorized();
+    return json({ walls: await registry.listWalls() });
+  }
+
   if (path === '/api/walls' && req.method === 'POST') {
+    if (!(await isAdmin())) return unauthorized();
     const body = (await req.json().catch(() => ({}))) as { name?: unknown };
     const name = String(body.name ?? '').slice(0, 80);
     const token = randomId(24);
     for (let i = 0; i < 10; i++) {
       const code = randomCode(6);
-      const res = await stub(env, code).init(code, name, token);
-      if (res) return json({ code, token }, 201);
+      const created = await stub(env, code).init(code, name, token);
+      if (created) {
+        await registry.addWall({ code, name: name || `Wall ${code}`, createdAt: Date.now() });
+        return json({ code, token }, 201);
+      }
     }
     return json({ error: 'Could not allocate a wall code' }, 503);
   }
@@ -78,7 +127,11 @@ async function route(req: Request, env: Env, url: URL): Promise<Response> {
     const code = normalizeCode(ws[1]);
     if (!isValidCode(code)) return json({ error: 'Invalid code' }, 400);
     if (req.headers.get('Upgrade')?.toLowerCase() !== 'websocket') return json({ error: 'Expected WebSocket' }, 426);
-    return stub(env, code).fetch(req);
+    // Only the Worker may vouch for an admin; never trust this header from outside.
+    const headers = new Headers(req.headers);
+    headers.delete('x-kashi-admin');
+    if (await registry.check(url.searchParams.get('session') ?? '')) headers.set('x-kashi-admin', '1');
+    return stub(env, code).fetch(new Request(req, { headers }));
   }
 
   const wall = path.match(/^\/api\/walls\/([^/]+)(\/media)?$/);
@@ -90,9 +143,24 @@ async function route(req: Request, env: Env, url: URL): Promise<Response> {
       const info = await room.info();
       return info ? json(info) : json({ error: 'Wall not found' }, 404);
     }
+    if (!wall[2] && req.method === 'DELETE') {
+      if (!(await isAdmin())) return unauthorized();
+      const existed = await room.destroy();
+      await registry.removeWall(code);
+      if (env.MEDIA) {
+        // Remove the wall's uploads too.
+        let cursor: string | undefined;
+        do {
+          const list = await env.MEDIA.list({ prefix: `${code}/`, cursor });
+          if (list.objects.length) await env.MEDIA.delete(list.objects.map((o) => o.key));
+          cursor = list.truncated ? list.cursor : undefined;
+        } while (cursor);
+      }
+      return existed ? json({ ok: true }) : json({ error: 'Wall not found' }, 404);
+    }
     if (wall[2] && req.method === 'POST') {
       if (!env.MEDIA) return json({ error: 'Uploads are not enabled on this server. Use a URL instead.' }, 501);
-      if (!(await room.checkToken(req.headers.get('x-kashi-token') ?? ''))) return json({ error: 'Wrong owner token' }, 403);
+      if (!(await isAdmin()) && !(await room.checkToken(req.headers.get('x-kashi-token') ?? ''))) return unauthorized();
       const type = (req.headers.get('content-type') ?? '').split(';')[0].trim();
       const ext = UPLOAD_TYPES[type];
       if (!ext) return json({ error: `Unsupported file type: ${type || 'unknown'}` }, 415);
@@ -131,8 +199,8 @@ function corsHeaders(req: Request, env: Env): Record<string, string> {
   return ok
     ? {
         'access-control-allow-origin': origin!,
-        'access-control-allow-methods': 'GET, POST, OPTIONS',
-        'access-control-allow-headers': 'content-type, x-kashi-token',
+        'access-control-allow-methods': 'GET, POST, DELETE, OPTIONS',
+        'access-control-allow-headers': 'content-type, authorization, x-kashi-token',
         'access-control-max-age': '86400',
         vary: 'Origin',
       }
@@ -195,7 +263,7 @@ export class WallRoom extends DurableObject<Env> {
 
   private connOf(ws: WebSocket): Conn {
     const a = (ws.deserializeAttachment() ?? { id: 'unknown', role: 'pending' }) as Attachment;
-    return { id: a.id, meta: { role: a.role, displayId: a.displayId } };
+    return { id: a.id, meta: { role: a.role, displayId: a.displayId, admin: a.admin } };
   }
 
   private socketOf(conn: Conn): WebSocket | undefined {
@@ -215,6 +283,22 @@ export class WallRoom extends DurableObject<Env> {
     return room ? { code: room.state.code, name: room.state.name } : null;
   }
 
+  /** Delete the wall for good and disconnect everyone. */
+  async destroy(): Promise<boolean> {
+    const existed = !!(await this.ctx.storage.get('wall'));
+    for (const ws of this.ctx.getWebSockets()) {
+      try {
+        ws.send(JSON.stringify({ type: 'error', message: 'This wall was deleted', fatal: true }));
+        ws.close(4404, 'deleted');
+      } catch {
+        /* already closed */
+      }
+    }
+    this.room = null;
+    await this.ctx.storage.deleteAll();
+    return existed;
+  }
+
   async checkToken(token: string): Promise<boolean> {
     const room = await this.load();
     return !!room && token === room.wall.ownerToken;
@@ -222,14 +306,15 @@ export class WallRoom extends DurableObject<Env> {
 
   // ---- WebSockets
 
-  async fetch(_req: Request): Promise<Response> {
+  async fetch(req: Request): Promise<Response> {
     const room = await this.load();
     if (!room) return json({ error: 'Wall not found' }, 404);
     const pair = new WebSocketPair();
     const id = randomId(10);
     // The tag lets us find this socket again from its connection id.
     this.ctx.acceptWebSocket(pair[1], [id]);
-    pair[1].serializeAttachment({ id, role: 'pending' } satisfies Attachment);
+    const admin = req.headers.get('x-kashi-admin') === '1';
+    pair[1].serializeAttachment({ id, role: 'pending', admin } satisfies Attachment);
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
@@ -251,5 +336,68 @@ export class WallRoom extends DurableObject<Env> {
 
   async webSocketError(ws: WebSocket): Promise<void> {
     await this.webSocketClose(ws, 1011);
+  }
+}
+
+// ---------------------------------------------------------------- registry
+
+/**
+ * One Durable Object for the whole deployment: the admin account and the
+ * list of walls (wall state itself lives in each wall's own object).
+ */
+export class Registry extends DurableObject<Env> {
+  private auth: Auth | null = null;
+
+  private async getAuth(): Promise<Auth> {
+    if (this.auth) return this.auth;
+    let data = await this.ctx.storage.get<AuthData>('auth');
+    if (!data) {
+      data = await createAuth(this.env.KASHI_ADMIN_USER || undefined, this.env.KASHI_ADMIN_PASSWORD || undefined);
+      await this.ctx.storage.put('auth', data);
+    }
+    this.auth = new Auth(data, (d) => this.ctx.storage.put('auth', d));
+    return this.auth;
+  }
+
+  async login(username: string, password: string) {
+    try {
+      return await (await this.getAuth()).login(username, password);
+    } catch (e) {
+      return { error: (e as Error).message, status: e instanceof AuthError ? e.status : 500 };
+    }
+  }
+
+  async check(session: string): Promise<boolean> {
+    return (await this.getAuth()).check(session);
+  }
+
+  async me(session: string) {
+    const auth = await this.getAuth();
+    return auth.check(session) ? auth.me() : null;
+  }
+
+  async logout(session: string): Promise<void> {
+    await (await this.getAuth()).logout(session);
+  }
+
+  async change(session: string, currentPassword: string, username?: string, newPassword?: string) {
+    try {
+      return await (await this.getAuth()).change(session, currentPassword, username, newPassword);
+    } catch (e) {
+      return { error: (e as Error).message, status: e instanceof AuthError ? e.status : 500 };
+    }
+  }
+
+  async listWalls(): Promise<WallSummary[]> {
+    const walls = await this.ctx.storage.list<WallSummary>({ prefix: 'wall:' });
+    return [...walls.values()].sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  async addWall(w: WallSummary): Promise<void> {
+    await this.ctx.storage.put(`wall:${w.code}`, w);
+  }
+
+  async removeWall(code: string): Promise<void> {
+    await this.ctx.storage.delete(`wall:${code}`);
   }
 }

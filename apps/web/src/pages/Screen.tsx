@@ -3,7 +3,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { viewRect, type Viewport } from '@kashi/core';
-import { nodeId } from '../api';
+import { api, HttpError, nodeId } from '../api';
 import { useWall } from '../useWall';
 import { Stage } from '../stage/Stage';
 import {
@@ -32,6 +32,10 @@ export function Screen({ code }: { code: string }) {
 
   const wall = useWall(code, () => ({ type: 'hello', role: 'screen', nodeId: node, displayKey: key, viewport: vpRef.current }));
   const { state, send, clock, displayId, status } = wall;
+  const [notFound, setNotFound] = useState(false);
+  useEffect(() => {
+    api.wall(code).catch((e) => e instanceof HttpError && e.status === 404 && setNotFound(true));
+  }, [code, status]);
 
   // Report our size and position whenever it changes. Moving a window fires
   // no event, so poll as well.
@@ -105,11 +109,11 @@ export function Screen({ code }: { code: string }) {
   const now = clock.serverNow();
   const identifying = wall.identifyUntil > now;
 
-  if (wall.fatal) {
+  if (wall.fatal || notFound) {
     return (
       <div className="screen-msg">
         <h1>Kashi</h1>
-        <p>{wall.error}</p>
+        <p>{notFound ? `Wall ${code} does not exist (it may have been deleted).` : wall.error}</p>
       </div>
     );
   }
