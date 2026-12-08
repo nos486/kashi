@@ -1,0 +1,141 @@
+import type { Display, Rect, Viewport, WallNode, WallState } from './types';
+
+/** Fallback physical size of one CSS pixel (mm) when the owner has not entered a monitor size. */
+export const DEFAULT_MM_PER_PX = 0.27;
+
+export const NODE_COLORS = [
+  '#e74c3c', '#3498db', '#2ecc71', '#f1c40f', '#9b59b6', '#e67e22', '#1abc9c', '#ec407a',
+];
+
+/** Physical width/height (mm) of a monitor from its diagonal (inches) and pixel aspect ratio. */
+export function sizeFromDiagonal(diagonalIn: number, pxW: number, pxH: number): { w: number; h: number } {
+  const diagMm = diagonalIn * 25.4;
+  const d = Math.hypot(pxW, pxH);
+  return { w: (diagMm * pxW) / d, h: (diagMm * pxH) / d };
+}
+
+/** Physical size of a monitor from what we know about it. */
+export function displaySize(d: Pick<Display, 'diagonalIn' | 'w' | 'h'>, vp: Viewport): { w: number; h: number } {
+  if (d.diagonalIn) return sizeFromDiagonal(d.diagonalIn, vp.screenW, vp.screenH);
+  return { w: vp.screenW * DEFAULT_MM_PER_PX, h: vp.screenH * DEFAULT_MM_PER_PX };
+}
+
+/** Absolute rectangle of a display's active area on the canvas (mm). */
+export function displayRect(d: Display, node: WallNode | undefined): Rect {
+  return { x: (node?.x ?? 0) + d.x, y: (node?.y ?? 0) + d.y, w: d.w, h: d.h };
+}
+
+/** Rectangle including the bezel. */
+export function outerRect(d: Display, node: WallNode | undefined): Rect {
+  const r = displayRect(d, node);
+  return { x: r.x - d.bezel, y: r.y - d.bezel, w: r.w + 2 * d.bezel, h: r.h + 2 * d.bezel };
+}
+
+/**
+ * The part of the canvas a window actually shows (mm). A fullscreen window
+ * shows its whole monitor; a smaller window shows only the part of the canvas
+ * that is behind it, like a hole in the monitor.
+ */
+export function viewRect(d: Display, node: WallNode | undefined): Rect {
+  const r = displayRect(d, node);
+  const vp = d.viewport;
+  if (!vp) return r;
+  const kx = r.w / vp.screenW;
+  const ky = r.h / vp.screenH;
+  return { x: r.x + vp.offX * kx, y: r.y + vp.offY * ky, w: vp.innerW * kx, h: vp.innerH * ky };
+}
+
+/** Bounding box of all displays: this is the "one big screen" content is laid out on. */
+export function canvasBounds(state: Pick<WallState, 'displays' | 'nodes'>): Rect {
+  const ds = Object.values(state.displays);
+  if (ds.length === 0) return { x: 0, y: 0, w: 1600, h: 900 };
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const d of ds) {
+    const r = displayRect(d, state.nodes[d.nodeId]);
+    x0 = Math.min(x0, r.x);
+    y0 = Math.min(y0, r.y);
+    x1 = Math.max(x1, r.x + r.w);
+    y1 = Math.max(y1, r.y + r.h);
+  }
+  return { x: x0, y: y0, w: Math.max(1, x1 - x0), h: Math.max(1, y1 - y0) };
+}
+
+/**
+ * Lay out the displays of one PC from the operating system's monitor
+ * arrangement. Only displays that were not moved by hand are touched.
+ * Positions use the average mm-per-pixel of the PC's monitors so the
+ * relative arrangement matches the OS settings.
+ */
+export function autoArrangeNode(displays: Display[]): Map<string, { x: number; y: number }> {
+  const withVp = displays.filter((d) => d.viewport);
+  const out = new Map<string, { x: number; y: number }>();
+  if (withVp.length === 0) return out;
+  const k = withVp.reduce((s, d) => s + d.w / d.viewport!.screenW, 0) / withVp.length;
+  const minL = Math.min(...withVp.map((d) => d.viewport!.osLeft));
+  const minT = Math.min(...withVp.map((d) => d.viewport!.osTop));
+  const placed: Rect[] = withVp.filter((d) => d.manual).map((d) => ({ x: d.x, y: d.y, w: d.w, h: d.h }));
+  const auto = withVp
+    .filter((d) => !d.manual)
+    .sort((a, b) => a.viewport!.osLeft - b.viewport!.osLeft || a.viewport!.osTop - b.viewport!.osTop || a.id.localeCompare(b.id));
+  for (const d of auto) {
+    const r = { x: (d.viewport!.osLeft - minL) * k, y: (d.viewport!.osTop - minT) * k, w: d.w, h: d.h };
+    // Browsers that do not expose monitor positions report every monitor at
+    // 0,0. Put overlapping monitors side by side instead; the owner can then
+    // drag them where they really are.
+    while (placed.some((p) => overlaps(p, r))) {
+      r.x = Math.max(...placed.filter((p) => overlaps(p, r)).map((p) => p.x + p.w));
+    }
+    placed.push(r);
+    out.set(d.id, { x: r.x, y: r.y });
+  }
+  return out;
+}
+
+function overlaps(a: Rect, b: Rect): boolean {
+  const e = 0.5;
+  return a.x < b.x + b.w - e && b.x < a.x + a.w - e && a.y < b.y + b.h - e && b.y < a.y + a.h - e;
+}
+
+/**
+ * Edge snapping for the layout editor.
+ * Given the rectangles being dragged (already offset by the drag) and the
+ * other rectangles, returns the correction (dx, dy) that makes the closest
+ * edges touch, if they are within `threshold`.
+ */
+export function snapOffset(moving: Rect[], others: Rect[], threshold: number): { dx: number; dy: number } {
+  let bestX = { d: threshold, v: 0 };
+  let bestY = { d: threshold, v: 0 };
+  const consider = (best: { d: number; v: number }, delta: number) => {
+    const a = Math.abs(delta);
+    if (a < best.d) {
+      best.d = a;
+      best.v = delta;
+    }
+  };
+  for (const m of moving) {
+    for (const o of others) {
+      const overlapY = m.y < o.y + o.h + threshold && o.y < m.y + m.h + threshold;
+      const overlapX = m.x < o.x + o.w + threshold && o.x < m.x + m.w + threshold;
+      if (overlapY) {
+        consider(bestX, o.x + o.w - m.x); // left edge to other's right edge
+        consider(bestX, o.x - (m.x + m.w)); // right edge to other's left edge
+        consider(bestX, o.x - m.x); // align left edges
+        consider(bestX, o.x + o.w - (m.x + m.w)); // align right edges
+      }
+      if (overlapX) {
+        consider(bestY, o.y + o.h - m.y);
+        consider(bestY, o.y - (m.y + m.h));
+        consider(bestY, o.y - m.y);
+        consider(bestY, o.y + o.h - (m.y + m.h));
+      }
+    }
+  }
+  return { dx: bestX.v, dy: bestY.v };
+}
+
+/** Where to put a PC that just joined: to the right of everything else. */
+export function placeNewNode(state: Pick<WallState, 'displays' | 'nodes'>): { x: number; y: number } {
+  if (Object.keys(state.displays).length === 0) return { x: 0, y: 0 };
+  const b = canvasBounds(state);
+  return { x: b.x + b.w + 20, y: b.y };
+}

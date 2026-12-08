@@ -1,0 +1,8 @@
+**/node_modules
+**/dist
+**/.wrangler
+data
+.git
+.github
+docs
+*.md

@@ -1,0 +1,27 @@
+{
+  "name": "kashi",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Turn many browsers on many PCs into one big synchronized video wall.",
+  "license": "MIT",
+  "type": "module",
+  "workspaces": [
+    "packages/core",
+    "apps/web",
+    "apps/server",
+    "apps/server-cf"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "dev:server": "npm run dev -w @kashi/server",
+    "dev:web": "npm run dev -w @kashi/web",
+    "dev:cf": "npm run dev -w @kashi/server-cf",
+    "build": "npm run build -w @kashi/web && npm run build -w @kashi/server",
+    "start": "node apps/server/dist/server.mjs",
+    "test": "npm run test -w @kashi/core",
+    "typecheck": "npm run typecheck --workspaces --if-present"
+  }
+}

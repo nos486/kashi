@@ -1,0 +1,125 @@
+# Kashi
+
+**Many screens, one picture.** Kashi turns the monitors of several PCs into one big video wall, using nothing but a
+browser. Every monitor opens a web page, joins a wall, and the owner arranges the monitors on a canvas and shows text,
+images, video or live demos across all of them, as if they were one huge screen.
+
+> *Kashi* (کاشی) means "tile": every monitor is a tile, together they form the picture.
+
+- Any number of PCs, each with any number of monitors of different sizes, resolutions and arrangements
+- Layout in real millimetres, with drag-and-drop, edge snapping and bezel compensation
+- Shared clock: animations and video stay in sync across PCs
+- Runs on your LAN (one small server, no internet needed) or online on Cloudflare Workers
+- Free and open source (MIT)
+
+## How it works
+
+No pixels travel over the network. Every screen gets the same *scene* (what to show) and the same *clock*, and renders
+only the part of the wall that is behind it. The server only coordinates state and time.
+
+```
+packages/core     shared logic: protocol (zod), room, layout math, clock sync, balls demo, video timing
+apps/web          React app: home, /w/CODE/screen (a monitor), /w/CODE/control (the owner's panel)
+apps/server       LAN server (Node): HTTP + WebSocket + media uploads, serves the web app
+apps/server-cf    online server: Cloudflare Worker + one Durable Object per wall (+ optional R2 for uploads)
+```
+
+The `Room` class in `packages/core` holds all wall logic. The Node server and the Durable Object are thin adapters
+around it, so both behave the same.
+
+## Using it
+
+1. Start the server (see below) and open `http://<server-ip>:8080` on the PC you control from. Create a wall.
+2. On every monitor of every PC, open the join link (or the home page and type the code) in **Chrome or Edge** and click
+   **Start fullscreen**. On a PC with several monitors, **Open on all monitors** opens a window on each one.
+3. In the control panel, drag the PC groups next to each other. Enter each monitor's diagonal (inches) or size (mm) and
+   bezel for a perfect fit. **Identify screens** shows each monitor's name on the real screen, and the **Test pattern**
+   shows straight lines across the wall that reveal layout errors.
+4. Pick content: balls demo, text (static or ticker), image, video, clock.
+
+A window that is not fullscreen shows only the part of the wall that is behind it, and the panel warns about it.
+
+## Development
+
+Requirements: Node.js 20+ (22 recommended).
+
+```bash
+npm install
+npm run dev        # LAN server on :8080 (auto-reload) + Vite on :5173 (hot reload)
+```
+
+Open http://localhost:5173. Vite proxies `/api`, `/media` and `/ws` to the server. To try several "screens" on one
+machine, open several browser windows (each window becomes a monitor of the same PC) or use another browser profile to
+simulate another PC.
+
+```bash
+npm test           # unit tests (vitest) for the core logic
+npm run typecheck  # all workspaces
+npm run build      # builds apps/web/dist and apps/server/dist/server.mjs
+npm start          # runs the built server on :8080, serving the built app
+```
+
+### With Docker Compose
+
+```bash
+docker compose up --build    # production build on http://localhost:8080 (data kept in a volume)
+docker compose up dev        # development with hot reload on http://localhost:5173
+```
+
+Inside Docker the server cannot see the host's LAN address, so set it for the join links:
+`PUBLIC_URL=http://192.168.1.20:8080 docker compose up --build`.
+
+### Docker image
+
+```bash
+docker build -t kashi .
+docker run -p 8080:8080 -v kashi-data:/data kashi
+```
+
+GitHub Actions builds the image on every pull request and publishes it to `ghcr.io/nos486/kashi` on pushes to `main`
+(`latest`) and on version tags `v*` (for `linux/amd64` and `linux/arm64`).
+
+### Server settings (environment variables)
+
+| Variable        | Default        | Meaning                                         |
+| --------------- | -------------- | ----------------------------------------------- |
+| `PORT`          | `8080`         | HTTP / WebSocket port                           |
+| `HOST`          | `0.0.0.0`      | Listen address                                  |
+| `DATA_DIR`      | `./data`       | Walls (`walls/*.json`) and uploads (`media/`)   |
+| `WEB_DIR`       | auto           | Built web app to serve                          |
+| `MAX_UPLOAD_MB` | `2048`         | Upload size limit                               |
+| `PUBLIC_URL`    | auto (LAN IPs) | Address shown in join links / QR code           |
+
+## Online version (Cloudflare)
+
+The web app goes to **Cloudflare Pages**, the server to **Cloudflare Workers**. See
+[docs/cloudflare.md](docs/cloudflare.md). Locally: `npm run dev:cf` starts the Worker with `wrangler dev` on :8787; run
+the web app against it with `VITE_KASHI_SERVER=http://localhost:8787 npm run dev:web`.
+
+## Browser notes
+
+- Use Chrome or Edge on the screens. "Open on all monitors" uses the Window Management API (Chrome/Edge only); in other
+  browsers open one window per monitor by hand.
+- Fullscreen and video with sound need one click per window (browser rule). For unattended walls use kiosk mode, shown
+  in the panel under **Add screens**: `chrome --kiosk --autoplay-policy=no-user-gesture-required ...`
+- On plain `http://` (LAN) the Wake Lock API is not available; disable screen sleep in the OS, or start Chrome with
+  `--unsafely-treat-insecure-origin-as-secure=http://<server-ip>:8080`.
+- Monitors refresh independently, so very fast motion can differ by up to one frame (~16 ms) between screens.
+
+## Roadmap
+
+Based on the design document: camera calibration with a phone (ArUco markers), rotated (portrait) monitors, playlists
+and scheduling, zones, web pages and screen sharing (WebRTC), per-monitor video tiles with ffmpeg, a launcher script for
+kiosk start-up, phone remote control.
+
+## License
+
+[MIT](LICENSE)
+
+---
+
+### خلاصه به فارسی
+
+کاشی مانیتورهای چند کامپیوتر را با یک مرورگر به یک دیوار نمایش بزرگ تبدیل می‌کند. برای اجرای لوکال:
+`npm install` و بعد `npm run dev` (یا `docker compose up --build`) و باز کردن `http://localhost:5173` (یا `:8080`).
+نسخه‌ی آنلاین روی Cloudflare Workers و Pages اجرا می‌شود؛ راهنمایش در `docs/cloudflare.md` است.
