@@ -195,3 +195,32 @@ input[type='range'] { padding: 0; }
 .steps { margin: 0; padding-left: 18px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; }
 .shot { width: 100%; border-radius: 8px; background: #000; }
 .tabs button { padding: 11px 4px; font-size: 0.88rem; }
+
+/* ---------------------------------------------------------------- zones */
+.zone-box { position: absolute; overflow: hidden; }
+.zone-box .layer { position: absolute; left: 0; top: 0; }
+.web-frame { border: 0; display: block; transform-origin: 0 0; pointer-events: none; background: #fff; }
+.share-wait { color: #8b95a7; }
+.identify-id { margin-top: 1em; font: 1.4vmin ui-monospace, monospace; opacity: 0.75; }
+.mon.locked { pointer-events: none; }
+.zone { pointer-events: none; }
+.zone.editable { pointer-events: all; cursor: move; }
+.zone-rect { fill: rgba(91, 140, 255, 0.04); stroke: #9db7ff; stroke-width: 1.5; stroke-dasharray: 6 4; }
+.zone.editable .zone-rect { fill: rgba(91, 140, 255, 0.08); }
+.zone.selected .zone-rect { stroke: #ffd23f; stroke-width: 2.5; stroke-dasharray: none; }
+.zone-label { fill: #e6ecff; font-size: 12px; font-weight: 700; pointer-events: none; paint-order: stroke; stroke: rgba(0,0,0,.7); stroke-width: 3px; }
+.zone-handle { fill: #ffd23f; stroke: #000; stroke-width: 1; }
+.h-n, .h-s { cursor: ns-resize; } .h-e, .h-w { cursor: ew-resize; }
+.h-nw, .h-se { cursor: nwse-resize; } .h-ne, .h-sw { cursor: nesw-resize; }
+.zone-draw { fill: rgba(255, 210, 63, 0.12); stroke: #ffd23f; stroke-width: 2; stroke-dasharray: 5 3; pointer-events: none; }
+.editor.zones-mode { cursor: crosshair; }
+.zones-bar { display: flex; flex-direction: column; gap: 8px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { padding: 5px 12px; border-radius: 999px; font-size: 0.85rem; }
+.chip.active { background: var(--accent, #5b8cff); color: #fff; border-color: transparent; }
+.zone-details { display: flex; flex-direction: column; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.scenes { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); }
+.preset-list { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.preset-list li { display: flex; gap: 6px; align-items: center; padding: 6px 8px; border-radius: 8px; background: var(--panel-2); }
+.preset-list .grow { flex: 1; min-width: 0; }
+.preset-list b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

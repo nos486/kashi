@@ -38,7 +38,38 @@ around it, so both behave the same.
    of the wall and Kashi measures every monitor's position and size from it (enter one monitor's diagonal first for real
    millimetres; more than 6 screens take a few photos). **Identify screens** shows each monitor's name on the real
    screen, and the **Test patterns** (grid, rings, lines, rulers, checker, color bars) reveal layout errors.
-4. Pick content: balls demo, text (static or ticker), image, video, clock.
+4. Pick content: balls demo, text (static or ticker), image, video, web page, live share, clock.
+
+### Zones, web pages and live sharing
+
+In the **Content** tab you can split the wall into **zones**: drag on the wall to draw one, drag it to move, drag the
+yellow handles to resize (edges snap to monitor edges; **Zone per monitor** makes one zone over each monitor). A zone
+can span several monitors. Each zone has its own content; the whole-wall content stays behind the zones.
+
+- **Web page**: every screen loads the URL itself at the same virtual page width and shows its part. Many sites
+  (Google, YouTube, banks, anything behind a login) forbid being embedded and stay blank; use live share for those.
+- **Live share**: share a browser tab, a window or a whole screen from the control panel's computer (WebRTC). You log
+  in to sites on your own computer; the screens only receive the picture. Several shares can run at once, each in its
+  own zone. On a LAN the video goes directly from your computer to the screens, without internet and without a STUN
+  server. Browsers only allow sharing on a secure page, so open the control panel either over **https** (set
+  `TLS_CERT` / `TLS_KEY`), or as `http://localhost:8080` on the server machine, or start that Chrome with
+  `--unsafely-treat-insecure-origin-as-secure=http://<server-ip>:8080`. The screens need nothing special. Keep the
+  control panel open while sharing; if it closes, the zone shows "not live" and **Share again here** restarts it in
+  the same place. The sharing computer encodes one stream per screen, so many screens on one share need a decent CPU.
+- **Saved scenes**: save the current zones and their content under a name and load it later to switch the whole wall
+  at once (videos and tickers restart).
+
+### Saved layout and screen identity
+
+Everything about a wall is saved on the server and comes back after a restart: monitor positions, sizes, bezels, PC
+names and colours, zones, content and saved scenes. Every screen keeps a stable id in its browser (a PC id plus a
+per-monitor key), so a screen that reloads, restarts or loses its connection lands in its old slot by itself. For kiosk
+PCs put the id in the URL (`?node=pc1&d=2`, see **Add screens**) so it survives even a wiped browser profile; `?name=`
+gives a new PC a friendly name.
+
+If a machine still shows up as a new screen (new browser profile, cleared data), select it in the **Monitor** tab and
+pick its old slot under **This is really…**. It moves there with all the saved settings and is recognised next time.
+**Identify screens** shows every screen's id on the screen itself.
 
 Walls are saved on the server. The dashboard lists them; **Delete** removes a wall for good, together with its uploaded
 files, and disconnects its screens.
@@ -120,6 +151,11 @@ Without Compose: `docker run -d -p 8080:8080 -v kashi-data:/data ghcr.io/nos486/
 | `MAX_UPLOAD_MB` | `2048`         | Upload size limit                               |
 | `PUBLIC_URL`    | auto (LAN IPs) | Address shown in join links / QR code           |
 | `KASHI_ADMIN_USER` / `KASHI_ADMIN_PASSWORD` | `admin` / `admin` | Admin account created on first start |
+| `TLS_CERT` / `TLS_KEY` | none | Paths to a certificate and key: serve over **https** (needed for live sharing from other PCs) |
+| `ICE_SERVERS`   | `[]`           | WebRTC STUN/TURN servers as JSON, e.g. `[{"urls":"stun:stun.example.org:3478"}]`; not needed on a LAN |
+
+A self-signed certificate for the LAN is enough (each browser asks once to accept it):
+`openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -keyout key.pem -out cert.pem -subj "/CN=kashi"`.
 
 ## Online version (Cloudflare)
 
@@ -136,11 +172,14 @@ the web app against it with `VITE_KASHI_SERVER=http://localhost:8787 npm run dev
 - On plain `http://` (LAN) the Wake Lock API is not available; disable screen sleep in the OS, or start Chrome with
   `--unsafely-treat-insecure-origin-as-secure=http://<server-ip>:8080`.
 - Monitors refresh independently, so very fast motion can differ by up to one frame (~16 ms) between screens.
+- Live share on a LAN without internet: Chrome hides local IP addresses behind `*.local` names (mDNS). If a share stays
+  on "Connecting…", the network probably blocks multicast DNS; start the screens' Chrome with
+  `--disable-features=WebRtcHideLocalIpsWithMdns` or set the `WebRtcLocalIpsAllowedUrls` policy for the server URL.
 
 ## Roadmap
 
 Based on the design document: camera calibration with a phone (ArUco markers), rotated (portrait) monitors, playlists
-and scheduling, zones, web pages and screen sharing (WebRTC), per-monitor video tiles with ffmpeg, a launcher script for
+and scheduling, per-monitor video tiles with ffmpeg, a launcher script for
 kiosk start-up, phone remote control.
 
 ## License
@@ -154,3 +193,6 @@ kiosk start-up, phone remote control.
 کاشی مانیتورهای چند کامپیوتر را با یک مرورگر به یک دیوار نمایش بزرگ تبدیل می‌کند. برای اجرای لوکال:
 `npm install` و بعد `npm run dev` (یا `docker compose up --build`) و باز کردن `http://localhost:5173` (یا `:8080`).
 نسخه‌ی آنلاین روی Cloudflare Workers و Pages اجرا می‌شود؛ راهنمایش در `docs/cloudflare.md` است.
+در تب Content می‌شود دیوار را به ناحیه‌ها تقسیم کرد و در هر ناحیه عکس، ویدیو، متن، صفحه‌ی وب یا اشتراک زنده‌ی یک تب
+(WebRTC) نشان داد و چیدمان را به اسم یک صحنه ذخیره کرد. همه‌ی چیدمان و تنظیمات روی سرور ذخیره می‌شود و هر صفحه با
+شناسه‌ی ثابتش دوباره سر جای خودش می‌نشیند.

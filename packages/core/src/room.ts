@@ -10,9 +10,9 @@ import {
   type ParsedClientMessage,
   type ServerMessage,
 } from './protocol';
-import type { Display, Scene, StoredWall, WallState } from './types';
+import type { Display, Scene, StoredWall, Viewport, WallState, Zone } from './types';
 import { autoArrangeNode, displaySize, NODE_COLORS, placeNewNode, pushApart } from './layout';
-import { randomCode } from './random';
+import { randomCode, randomId } from './random';
 import { applyVideoAction, VIDEO_START_DELAY_MS } from './video';
 
 export type Role = 'pending' | 'screen' | 'control';
@@ -20,6 +20,8 @@ export type Role = 'pending' | 'screen' | 'control';
 export interface ConnMeta {
   role: Role;
   displayId?: string;
+  /** For screens: the identity the window reported (`nodeId:displayKey`). */
+  origin?: string;
   /** Set by the server when the socket was opened with a valid admin session. */
   admin?: boolean;
 }
@@ -42,6 +44,9 @@ export interface RoomHost {
 
 export const MAX_DISPLAYS = 64;
 export const IDENTIFY_MS = 6000;
+export const MAX_ZONES = 32;
+export const MAX_PRESETS = 50;
+export const MAX_SHARES = 16;
 
 export function createWall(code: string, name: string, ownerToken: string, now: number): StoredWall {
   return {
@@ -53,6 +58,10 @@ export function createWall(code: string, name: string, ownerToken: string, now: 
       nodes: {},
       displays: {},
       scene: defaultScene(now),
+      zones: [],
+      presets: [],
+      shares: {},
+      aliases: {},
       rev: 1,
     },
   };
@@ -76,7 +85,19 @@ export class Room {
   constructor(
     public wall: StoredWall,
     private readonly host: RoomHost,
-  ) {}
+  ) {
+    // Walls saved by older versions lack the newer fields.
+    const s = wall.state;
+    s.zones ??= [];
+    s.presets ??= [];
+    s.shares ??= {};
+    s.aliases ??= {};
+    // Shares and online flags belong to live connections only.
+    const live = host.connections();
+    for (const sh of Object.values(s.shares)) if (!live.some((c) => c.id === sh.connId)) delete s.shares[sh.id];
+    const screens = new Set(live.filter((c) => c.meta.role === 'screen').map((c) => c.meta.displayId));
+    for (const d of Object.values(s.displays)) d.online = screens.has(d.id);
+  }
 
   get state(): WallState {
     return this.wall.state;
@@ -99,9 +120,15 @@ export class Room {
 
   /** A connection closed. */
   disconnected(conn: Conn): void {
-    if (conn.meta.role === 'screen' && conn.meta.displayId) {
-      this.refreshOnline(conn.id);
+    let dirty = false;
+    for (const sh of Object.values(this.state.shares)) {
+      if (sh.connId === conn.id) {
+        delete this.state.shares[sh.id];
+        dirty = true;
+      }
     }
+    if (conn.meta.role === 'screen' && conn.meta.displayId) this.refreshOnline(conn.id);
+    else if (dirty) this.changed(conn.id);
   }
 
   private dispatch(conn: Conn, msg: ParsedClientMessage): void {
@@ -116,17 +143,27 @@ export class Room {
         }
         conn.meta = { role: 'control', admin: conn.meta.admin };
         this.host.setMeta(conn, conn.meta);
-        return this.host.send(conn, { type: 'welcome', role: 'control', serverTime: now, state: this.state });
+        return this.host.send(conn, { type: 'welcome', role: 'control', connId: conn.id, serverTime: now, state: this.state });
       }
-      const displayId = this.registerScreen(msg.nodeId, msg.displayKey, msg.viewport);
+      const origin = `${msg.nodeId}:${msg.displayKey}`;
+      const displayId = this.registerScreen(msg.nodeId, msg.displayKey, msg.viewport, msg.name);
       if (!displayId) {
         return this.host.send(conn, { type: 'error', message: `This wall already has ${MAX_DISPLAYS} screens`, fatal: true });
       }
-      conn.meta = { role: 'screen', displayId, admin: conn.meta.admin };
+      conn.meta = { role: 'screen', displayId, origin, admin: conn.meta.admin };
       this.host.setMeta(conn, conn.meta);
-      this.host.send(conn, { type: 'welcome', role: 'screen', displayId, serverTime: now, state: this.state });
+      this.host.send(conn, { type: 'welcome', role: 'screen', displayId, connId: conn.id, serverTime: now, state: this.state });
       this.refreshOnline();
       return;
+    }
+
+    if (msg.type === 'rtc') {
+      // Signalling only between a share's sender and its viewers.
+      const share = this.state.shares[msg.shareId];
+      const to = this.host.connections().find((c) => c.id === msg.to);
+      if (!share || !to || to.meta.role === 'pending' || conn.meta.role === 'pending') return;
+      if (share.connId !== conn.id && share.connId !== to.id) return;
+      return this.host.send(to, { type: 'rtc', from: conn.id, shareId: msg.shareId, data: msg.data });
     }
 
     if (conn.meta.role === 'screen' && msg.type === 'viewport') {
@@ -176,20 +213,102 @@ export class Room {
         return this.changed();
       }
       case 'scene.set': {
-        this.state.scene = this.buildScene(msg.scene, now);
+        if (!this.setContent(msg.zoneId, this.buildScene(msg.scene, now))) return;
         return this.changed();
       }
       case 'video.control': {
-        const s = this.state.scene;
-        if (s.kind !== 'video') return;
-        this.state.scene = applyVideoAction(s, msg.action, now, msg.position);
+        const s = this.content(msg.zoneId);
+        if (s?.kind !== 'video') return;
+        this.setContent(msg.zoneId, applyVideoAction(s, msg.action, now, msg.position));
         return this.changed();
       }
       case 'video.audio': {
-        const s = this.state.scene;
-        if (s.kind !== 'video') return;
+        const s = this.content(msg.zoneId);
+        if (s?.kind !== 'video') return;
+        // One sound source on the whole wall: mute every other video.
+        if (msg.displayId) for (const o of this.allContent()) if (o.kind === 'video') o.audioDisplayId = null;
         s.audioDisplayId = msg.displayId;
         return this.changed();
+      }
+      case 'web.reload': {
+        const s = this.content(msg.zoneId);
+        if (s?.kind !== 'web') return;
+        s.startedAt = now;
+        return this.changed();
+      }
+      case 'zone.add': {
+        if (this.state.zones.length >= MAX_ZONES) {
+          return this.host.send(conn, { type: 'error', message: `At most ${MAX_ZONES} zones` });
+        }
+        const zone: Zone = {
+          id: randomId(8),
+          name: msg.name || this.nextZoneName(),
+          ...msg.rect,
+          content: { kind: 'blank', background: '#1b2230' },
+        };
+        this.state.zones.push(zone);
+        return this.changed();
+      }
+      case 'zone.update': {
+        const z = this.zone(msg.zoneId);
+        if (!z) return;
+        Object.assign(z, msg.patch);
+        return this.changed();
+      }
+      case 'zone.remove': {
+        this.state.zones = this.state.zones.filter((z) => z.id !== msg.zoneId);
+        return this.changed();
+      }
+      case 'zone.order': {
+        const z = this.zone(msg.zoneId);
+        if (!z) return;
+        const rest = this.state.zones.filter((x) => x !== z);
+        this.state.zones = msg.to === 'front' ? [...rest, z] : [z, ...rest];
+        return this.changed();
+      }
+      case 'zone.clear': {
+        this.state.zones = [];
+        return this.changed();
+      }
+      case 'preset.save': {
+        const existing = msg.presetId ? this.state.presets.find((p) => p.id === msg.presetId) : undefined;
+        if (!existing && this.state.presets.length >= MAX_PRESETS) {
+          return this.host.send(conn, { type: 'error', message: `At most ${MAX_PRESETS} saved scenes` });
+        }
+        const snap = clone({ scene: this.state.scene, zones: this.state.zones });
+        if (existing) Object.assign(existing, { name: msg.name, savedAt: now, ...snap });
+        else this.state.presets.push({ id: randomId(8), name: msg.name, savedAt: now, ...snap });
+        return this.changed();
+      }
+      case 'preset.load': {
+        const p = this.state.presets.find((x) => x.id === msg.presetId);
+        if (!p) return;
+        const snap = clone({ scene: p.scene, zones: p.zones });
+        this.state.scene = restamp(snap.scene, now);
+        this.state.zones = snap.zones.map((z) => ({ ...z, content: restamp(z.content, now) }));
+        return this.changed();
+      }
+      case 'preset.remove': {
+        this.state.presets = this.state.presets.filter((p) => p.id !== msg.presetId);
+        return this.changed();
+      }
+      case 'share.start': {
+        const shares = this.state.shares;
+        if (!shares[msg.shareId] && Object.keys(shares).length >= MAX_SHARES) {
+          return this.host.send(conn, { type: 'error', message: `At most ${MAX_SHARES} live shares` });
+        }
+        shares[msg.shareId] = { id: msg.shareId, label: msg.label, connId: conn.id, startedAt: now };
+        return this.changed();
+      }
+      case 'share.stop': {
+        if (!this.state.shares[msg.shareId]) return;
+        delete this.state.shares[msg.shareId];
+        return this.changed();
+      }
+      case 'display.reassign': {
+        const err = this.reassign(msg.displayId, msg.toId);
+        if (err) return this.host.send(conn, { type: 'error', message: err });
+        return;
       }
       case 'identify': {
         const until = now + IDENTIFY_MS;
@@ -241,27 +360,70 @@ export class Room {
         return { ...input, startedAt: now + VIDEO_START_DELAY_MS, paused: false, pausedAt: 0 };
       case 'testpattern':
         return { kind: 'testpattern', pattern: input.pattern, startedAt: now };
+      case 'web':
+        return { ...input, startedAt: now };
       default:
         return input;
     }
   }
 
-  /** Find or create the display for a screen window. Returns null when the wall is full. */
-  private registerScreen(nodeId: string, displayKey: string, viewport: Display['viewport'] & object): string | null {
-    const s = this.state;
-    const displayId = `${nodeId}:${displayKey}`;
-    if (!s.nodes[nodeId]) {
-      const index = Object.keys(s.nodes).length;
-      s.nodes[nodeId] = {
-        id: nodeId,
-        name: `PC ${index + 1}`,
-        color: NODE_COLORS[index % NODE_COLORS.length],
-        ...placeNewNode(s),
-      };
+  private zone(id: string): Zone | undefined {
+    return this.state.zones.find((z) => z.id === id);
+  }
+
+  /** The content of a zone, or the background scene without a zone id. */
+  private content(zoneId?: string): Scene | undefined {
+    return zoneId ? this.zone(zoneId)?.content : this.state.scene;
+  }
+
+  private setContent(zoneId: string | undefined, scene: Scene): boolean {
+    if (!zoneId) {
+      this.state.scene = scene;
+      return true;
     }
-    let d = s.displays[displayId];
+    const z = this.zone(zoneId);
+    if (z) z.content = scene;
+    return !!z;
+  }
+
+  private allContent(): Scene[] {
+    return [this.state.scene, ...this.state.zones.map((z) => z.content)];
+  }
+
+  private nextZoneName(): string {
+    const used = new Set(this.state.zones.map((z) => z.name));
+    for (let i = 1; ; i++) if (!used.has(`Zone ${i}`)) return `Zone ${i}`;
+  }
+
+  /**
+   * Find or create the display for a screen window. Returns null when the wall is full.
+   *
+   * A window is identified by `nodeId:displayKey`, both kept by the browser
+   * (or given in the URL). If the browser lost them (new profile, cleared
+   * data), the owner can point the new identity at the old slot: an alias.
+   */
+  private registerScreen(nodeId: string, displayKey: string, viewport: Viewport, name?: string): string | null {
+    const s = this.state;
+    const origin = `${nodeId}:${displayKey}`;
+    let id: string | undefined = s.aliases[origin];
+    if (id && !s.displays[id]) {
+      delete s.aliases[origin];
+      id = undefined;
+    }
+    id ??= origin;
+    let d = s.displays[id];
     if (!d) {
       if (Object.keys(s.displays).length >= MAX_DISPLAYS) return null;
+      if (!s.nodes[nodeId]) {
+        const index = Object.keys(s.nodes).length;
+        s.nodes[nodeId] = {
+          id: nodeId,
+          name: name || `PC ${index + 1}`,
+          color: NODE_COLORS[index % NODE_COLORS.length],
+          ...placeNewNode(s),
+        };
+      }
+      const displayId = id;
       d = {
         id: displayId,
         nodeId,
@@ -279,11 +441,59 @@ export class Room {
       Object.assign(d, displaySize(d, viewport));
       s.displays[displayId] = d;
     } else {
-      d.viewport = viewport;
-      if (!d.manual || d.diagonalIn) Object.assign(d, displaySize(d, viewport));
+      this.attach(d, viewport);
     }
-    this.arrange(nodeId);
-    return displayId;
+    this.arrange(d.nodeId);
+    return d.id;
+  }
+
+  private attach(d: Display, viewport: Viewport): void {
+    d.viewport = viewport;
+    if (!d.manual || d.diagonalIn) Object.assign(d, displaySize(d, viewport));
+  }
+
+  /** Owner action: the screen showing `displayId` is really the saved slot `toId` (or a new screen if null). */
+  private reassign(displayId: string, toId: string | null): string | null {
+    const s = this.state;
+    const conns = this.host.connections().filter((c) => c.meta.role === 'screen' && c.meta.displayId === displayId);
+    if (!conns.length) return 'That screen is not online';
+    if (toId === displayId) return null;
+    if (toId) {
+      const target = s.displays[toId];
+      if (!target) return 'Unknown slot';
+      if (target.online) return `${target.label} is online already`;
+    }
+    const old = s.displays[displayId];
+    const now = this.host.now();
+    for (const c of conns) {
+      const origin = c.meta.origin ?? displayId;
+      let id: string;
+      if (toId) {
+        s.aliases[origin] = toId;
+        id = toId;
+      } else {
+        delete s.aliases[origin];
+        if (origin === displayId || !old?.viewport) continue;
+        const sep = origin.indexOf(':');
+        id = this.registerScreen(origin.slice(0, sep), origin.slice(sep + 1), old.viewport) ?? displayId;
+      }
+      if (old?.viewport && s.displays[id]) {
+        this.attach(s.displays[id], old.viewport);
+        this.arrange(s.displays[id].nodeId);
+      }
+      c.meta = { ...c.meta, displayId: id };
+      this.host.setMeta(c, c.meta);
+    }
+    // The slot the screen used before is dropped unless it is a saved slot that something still points to.
+    if (old && toId && !Object.values(s.aliases).includes(old.id)) {
+      delete s.displays[old.id];
+      if (!Object.values(s.displays).some((d) => d.nodeId === old.nodeId)) delete s.nodes[old.nodeId];
+    }
+    for (const c of conns) {
+      this.host.send(c, { type: 'welcome', role: 'screen', displayId: c.meta.displayId, connId: c.id, serverTime: now, state: s });
+    }
+    this.refreshOnline();
+    return null;
   }
 
   private nextLabel(): string {
@@ -313,6 +523,25 @@ export class Room {
     for (const c of this.host.connections()) {
       if (c.id !== excludeConnId && c.meta.role !== 'pending') this.host.send(c, msg);
     }
+  }
+}
+
+function clone<T>(v: T): T {
+  return JSON.parse(JSON.stringify(v)) as T;
+}
+
+/** Restart time-based content when a saved scene is loaded. */
+export function restamp(scene: Scene, now: number): Scene {
+  switch (scene.kind) {
+    case 'balls':
+    case 'text':
+    case 'testpattern':
+    case 'web':
+      return { ...scene, startedAt: now };
+    case 'video':
+      return { ...scene, startedAt: now + VIDEO_START_DELAY_MS, paused: false, pausedAt: 0 };
+    default:
+      return scene;
   }
 }
 

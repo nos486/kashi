@@ -22,6 +22,11 @@ Settings live in `apps/server-cf/wrangler.jsonc`:
 
 - `ALLOWED_ORIGINS`: comma-separated origins allowed to call the API, e.g. `https://kashi.pages.dev`. `*` allows any.
 - `MAX_UPLOAD_MB`: upload limit (Workers accept request bodies up to 100 MB on the free plan).
+- `ICE_SERVERS` (optional, add it in the dashboard under **Settings → Variables**): WebRTC servers for live screen
+  sharing as JSON. Default: Cloudflare's public STUN server `[{"urls":"stun:stun.cloudflare.com:3478"}]`, which works
+  for most networks. Behind strict firewalls add a TURN server, e.g. Cloudflare Realtime TURN:
+  `[{"urls":"turn:turn.cloudflare.com:3478","username":"…","credential":"…"}]`. Pages are served over https, so
+  sharing works from any computer.
 
 ### Optional: uploads with R2
 

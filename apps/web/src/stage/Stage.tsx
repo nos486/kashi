@@ -11,6 +11,7 @@ import {
   ballAt,
   canvasBounds,
   displayRect,
+  intersectRect,
   makeBalls,
   videoPosition,
   type BallsScene,
@@ -19,12 +20,16 @@ import {
   type Fit,
   type ImageScene,
   type Rect,
+  type Scene,
+  type ShareScene,
+  type WebScene,
   type TestPatternScene,
   type TextScene,
   type VideoScene,
   type WallState,
 } from '@kashi/core';
 import { mediaUrl } from '../api';
+import { useShareStream } from '../rtc';
 
 export interface StageProps {
   state: WallState;
@@ -37,20 +42,65 @@ export interface StageProps {
   preview?: boolean;
 }
 
+/**
+ * The background scene covers the whole wall; zones are drawn on top, each
+ * clipped to its rectangle. A zone that does not touch this view is not
+ * rendered at all, so a screen only loads the media it actually shows.
+ */
 export function Stage(props: StageProps) {
-  const { state } = props;
-  const scene = state.scene;
-  const bg = 'background' in scene ? scene.background : '#000';
+  const { state, view, width } = props;
+  const s = width / view.w;
   return (
-    <div className="stage" style={{ width: props.width, height: props.height, background: bg }}>
-      {scene.kind === 'balls' && <BallsLayer {...props} scene={scene} />}
-      {scene.kind === 'testpattern' && <TestPatternLayer {...props} scene={scene} />}
-      {scene.kind === 'text' && <TextLayer {...props} scene={scene} />}
-      {scene.kind === 'image' && <ImageLayer {...props} scene={scene} />}
-      {scene.kind === 'video' && <VideoLayer {...props} scene={scene} />}
-      {scene.kind === 'clock' && <ClockLayer {...props} scene={scene} />}
+    <div className="stage" style={{ width: props.width, height: props.height, background: bgOf(state.scene) }}>
+      <Content {...props} scene={state.scene} bounds={canvasBounds(state)} outlines />
+      {(state.zones ?? []).map((z) => {
+        const iv = intersectRect(z, view);
+        if (!iv) return null;
+        return (
+          <div
+            key={z.id}
+            className="zone-box"
+            style={{ left: (iv.x - view.x) * s, top: (iv.y - view.y) * s, width: iv.w * s, height: iv.h * s, background: bgOf(z.content) }}
+          >
+            <Content {...props} scene={z.content} bounds={z} view={iv} width={iv.w * s} height={iv.h * s} />
+          </div>
+        );
+      })}
     </div>
   );
+}
+
+const bgOf = (scene: Scene) => ('background' in scene ? scene.background : scene.kind === 'testpattern' ? '#101418' : '#000');
+
+interface LayerProps extends StageProps {
+  /** The area (mm) the content fills: the whole wall or a zone. */
+  bounds: Rect;
+  /** Draw monitor outlines (background scene only). */
+  outlines?: boolean;
+}
+
+function Content(props: LayerProps & { scene: Scene }) {
+  const { scene } = props;
+  switch (scene.kind) {
+    case 'balls':
+      return <BallsLayer {...props} scene={scene} />;
+    case 'testpattern':
+      return <TestPatternLayer {...props} scene={scene} />;
+    case 'text':
+      return <TextLayer {...props} scene={scene} />;
+    case 'image':
+      return <ImageLayer {...props} scene={scene} />;
+    case 'video':
+      return <VideoLayer {...props} scene={scene} />;
+    case 'clock':
+      return <ClockLayer {...props} scene={scene} />;
+    case 'web':
+      return <WebLayer {...props} scene={scene} />;
+    case 'share':
+      return <ShareLayer {...props} scene={scene} />;
+    default:
+      return null;
+  }
 }
 
 // ---------------------------------------------------------------- helpers
@@ -90,7 +140,7 @@ function useFrame(cb: (now: number) => void) {
 }
 
 /** Canvas sized for the device pixel ratio, with the world transform applied. */
-function useWorldCanvas({ view, width, height }: StageProps) {
+function useWorldCanvas({ view, width, height }: LayerProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const dpr = window.devicePixelRatio || 1;
   useLayoutEffect(() => {
@@ -131,8 +181,8 @@ function drawOutlines(ctx: CanvasRenderingContext2D, state: WallState, s: number
 
 // ---------------------------------------------------------------- balls
 
-function BallsLayer(props: StageProps & { scene: BallsScene }) {
-  const { scene, state, clock, view } = props;
+function BallsLayer(props: LayerProps & { scene: BallsScene }) {
+  const { scene, state, clock, view, bounds } = props;
   const balls = useRef(makeBalls(scene.seed, scene.count));
   const key = `${scene.seed}:${scene.count}`;
   const lastKey = useRef(key);
@@ -155,7 +205,6 @@ function BallsLayer(props: StageProps & { scene: BallsScene }) {
       ctx.clearRect(0, 0, c.width, c.height);
     }
     apply();
-    const bounds = canvasBounds(state);
     const t = (clock.serverNow() - scene.startedAt) / 1000;
     for (const b of balls.current) {
       const p = ballAt(b, scene, bounds, t);
@@ -169,7 +218,7 @@ function BallsLayer(props: StageProps & { scene: BallsScene }) {
       ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
       ctx.fill();
     }
-    if (scene.outlines && !props.preview) drawOutlines(ctx, state, s);
+    if (scene.outlines && props.outlines && !props.preview) drawOutlines(ctx, state, s);
   });
 
   return <canvas ref={cv.canvasRef} style={cv.style} className="layer" />;
@@ -183,8 +232,8 @@ function shade(hex: string, amount: number): string {
 
 // ---------------------------------------------------------------- test pattern
 
-function TestPatternLayer(props: StageProps & { scene: TestPatternScene }) {
-  const { state, clock, scene, view } = props;
+function TestPatternLayer(props: LayerProps & { scene: TestPatternScene }) {
+  const { state, clock, scene, view, bounds: b } = props;
   const cv = useWorldCanvas(props);
   useFrame(() => {
     const g = cv.begin();
@@ -193,11 +242,10 @@ function TestPatternLayer(props: StageProps & { scene: TestPatternScene }) {
     ctx.fillStyle = '#101418';
     ctx.fillRect(0, 0, c.width, c.height);
     apply();
-    const b = canvasBounds(state);
     const t = (clock.serverNow() - scene.startedAt) / 1000;
     const draw = PATTERNS[scene.pattern ?? 'grid'] ?? PATTERNS.grid;
     draw({ ctx, b, px: 1 / s, t, state, view });
-    if (!props.preview && (scene.pattern ?? 'grid') !== 'colorbars') drawOutlines(ctx, state, s);
+    if (props.outlines && !props.preview && (scene.pattern ?? 'grid') !== 'colorbars') drawOutlines(ctx, state, s);
   });
   return <canvas ref={cv.canvasRef} style={cv.style} className="layer" />;
 }
@@ -373,9 +421,8 @@ const PATTERNS: Record<string, (p: PatternCtx) => void> = {
 
 // ---------------------------------------------------------------- text
 
-function TextLayer(props: StageProps & { scene: TextScene }) {
-  const { scene, state, view, width, clock } = props;
-  const bounds = canvasBounds(state);
+function TextLayer(props: LayerProps & { scene: TextScene }) {
+  const { scene, view, width, clock, bounds } = props;
   const s = width / view.w;
   const fontPx = scene.size * bounds.h * s;
   const textRef = useRef<HTMLDivElement>(null);
@@ -407,9 +454,8 @@ function TextLayer(props: StageProps & { scene: TextScene }) {
 
 // ---------------------------------------------------------------- clock
 
-function ClockLayer(props: StageProps & { scene: ClockScene }) {
-  const { scene, state, view, width, clock } = props;
-  const bounds = canvasBounds(state);
+function ClockLayer(props: LayerProps & { scene: ClockScene }) {
+  const { scene, view, width, clock, bounds } = props;
   const s = width / view.w;
   const [text, setText] = useState('');
   useFrame(() => {
@@ -435,9 +481,8 @@ function ClockLayer(props: StageProps & { scene: ClockScene }) {
 
 // ---------------------------------------------------------------- image
 
-function ImageLayer(props: StageProps & { scene: ImageScene }) {
-  const { scene, state, view, width } = props;
-  const bounds = canvasBounds(state);
+function ImageLayer(props: LayerProps & { scene: ImageScene }) {
+  const { scene, view, width, bounds } = props;
   return (
     <WorldBox view={view} width={width} bounds={bounds}>
       <img className="media" src={mediaUrl(scene.src)} style={{ objectFit: fitCss(scene.fit) }} alt="" draggable={false} />
@@ -456,9 +501,8 @@ function fitCss(fit: Fit): React.CSSProperties['objectFit'] {
  * the shared clock: small drift is corrected by nudging playbackRate, large
  * drift by seeking.
  */
-function VideoLayer(props: StageProps & { scene: VideoScene }) {
-  const { scene, state, view, width, clock, displayId, preview } = props;
-  const bounds = canvasBounds(state);
+function VideoLayer(props: LayerProps & { scene: VideoScene }) {
+  const { scene, view, width, clock, displayId, preview, bounds } = props;
   const ref = useRef<HTMLVideoElement>(null);
   const muted = preview || !displayId || scene.audioDisplayId !== displayId;
   const sceneRef = useRef(scene);
@@ -513,6 +557,58 @@ function VideoLayer(props: StageProps & { scene: VideoScene }) {
         preload="auto"
         loop={false}
       />
+    </WorldBox>
+  );
+}
+
+// ---------------------------------------------------------------- web page
+
+/**
+ * Every screen loads the page itself at the same virtual size and scales it
+ * to the area, so the parts line up. The page cannot be clicked on the wall.
+ */
+function WebLayer(props: LayerProps & { scene: WebScene }) {
+  const { scene, view, width, bounds } = props;
+  const s = width / view.w;
+  const k = (bounds.w * s) / scene.width;
+  return (
+    <WorldBox view={view} width={width} bounds={bounds} style={{ background: scene.background }}>
+      <iframe
+        key={scene.startedAt}
+        className="web-frame"
+        src={scene.url}
+        title="web page"
+        referrerPolicy="no-referrer"
+        sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-presentation"
+        allow="autoplay; fullscreen"
+        style={{ width: scene.width, height: (bounds.h * s) / k, transform: `scale(${k})` }}
+      />
+    </WorldBox>
+  );
+}
+
+// ---------------------------------------------------------------- live share
+
+function ShareLayer(props: LayerProps & { scene: ShareScene }) {
+  const { scene, view, width, bounds, state } = props;
+  const stream = useShareStream(scene.shareId);
+  const ref = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    const v = ref.current;
+    if (!v || v.srcObject === stream) return;
+    v.srcObject = stream;
+    if (stream) v.play().catch(() => {});
+  }, [stream]);
+  const live = !!state.shares?.[scene.shareId];
+  const s = width / view.w;
+  return (
+    <WorldBox view={view} width={width} bounds={bounds}>
+      <video ref={ref} className="media" style={{ objectFit: fitCss(scene.fit) }} muted autoPlay playsInline />
+      {!stream && (
+        <div className="text-center share-wait" style={{ fontSize: Math.max(10, Math.min(bounds.h * 0.06, bounds.w * 0.04) * s) }}>
+          {live ? 'Connecting to the shared screen…' : 'Shared screen is not live'}
+        </div>
+      )}
     </WorldBox>
   );
 }

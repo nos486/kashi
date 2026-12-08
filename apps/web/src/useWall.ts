@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ClockSync, type ClientMessage, type ServerMessage, type WallState } from '@kashi/core';
+
+export type RtcMessage = Extract<ServerMessage, { type: 'rtc' }>;
 import { wsUrl } from './api';
 
 export type ConnStatus = 'connecting' | 'open' | 'closed';
@@ -11,8 +13,12 @@ export interface WallConnection {
   fatal: boolean;
   clock: ClockSync;
   displayId: string | null;
+  /** This socket's id on the server (changes on every reconnect). */
+  connId: string | null;
   identifyUntil: number;
   send: (msg: ClientMessage) => void;
+  /** Listen to WebRTC signalling messages. */
+  onRtc: (fn: (msg: RtcMessage) => void) => () => void;
 }
 
 /**
@@ -27,6 +33,8 @@ export function useWall(code: string, hello: () => ClientMessage | null, opts: {
   const [fatal, setFatal] = useState(false);
   const [displayId, setDisplayId] = useState<string | null>(null);
   const [identifyUntil, setIdentifyUntil] = useState(0);
+  const [connId, setConnId] = useState<string | null>(null);
+  const rtcListeners = useRef(new Set<(msg: RtcMessage) => void>()).current;
   const clock = useRef(new ClockSync()).current;
   const wsRef = useRef<WebSocket | null>(null);
   const helloRef = useRef(hello);
@@ -63,12 +71,16 @@ export function useWall(code: string, hello: () => ClientMessage | null, opts: {
           case 'welcome':
             if (!clock.synced) clock.add(t2, msg.serverTime, t2);
             setDisplayId(msg.displayId ?? null);
+            setConnId(msg.connId ?? null);
             setState(msg.state);
             setStatus('open');
             setError(null);
             break;
           case 'state':
             setState(msg.state);
+            break;
+          case 'rtc':
+            rtcListeners.forEach((fn) => fn(msg));
             break;
           case 'identify':
             setIdentifyUntil(msg.until);
@@ -89,6 +101,7 @@ export function useWall(code: string, hello: () => ClientMessage | null, opts: {
         timers = [];
         if (wsRef.current === ws) wsRef.current = null;
         setStatus('closed');
+        setConnId(null);
         if (stopped) return;
         const delay = Math.min(5000, 300 * 2 ** retry++);
         reconnectTimer = window.setTimeout(connect, delay);
@@ -109,5 +122,13 @@ export function useWall(code: string, hello: () => ClientMessage | null, opts: {
     if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
   }, []);
 
-  return { state, status, error, fatal, clock, displayId, identifyUntil, send };
+  const onRtc = useCallback(
+    (fn: (msg: RtcMessage) => void) => {
+      rtcListeners.add(fn);
+      return () => void rtcListeners.delete(fn);
+    },
+    [rtcListeners],
+  );
+
+  return { state, status, error, fatal, clock, displayId, connId, identifyUntil, send, onRtc };
 }

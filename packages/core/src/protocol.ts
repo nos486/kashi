@@ -10,6 +10,8 @@ const num = z.number();
 const str = (max = 200) => z.string().max(max);
 const color = z.string().max(40);
 const fit = z.enum(['contain', 'cover', 'fill']);
+const id = z.string().min(1).max(64);
+const displayRef = z.string().max(200);
 
 export const viewportSchema = z.object({
   screenW: num.positive().max(100000),
@@ -67,8 +69,33 @@ export const sceneInputSchema = z.discriminatedUnion('kind', [
     utcOffsetMin: num.int().min(-900).max(900).nullable().default(null),
   }),
   z.object({ kind: z.literal('blank'), background: color.default('#000000') }),
+  z.object({
+    kind: z.literal('web'),
+    url: z.url({ protocol: /^https?$/ }).max(2000),
+    width: num.int().min(320).max(7680).default(1920),
+    background: color.default('#ffffff'),
+  }),
+  z.object({
+    kind: z.literal('share'),
+    shareId: id,
+    fit: fit.default('contain'),
+    background: color.default('#000000'),
+  }),
 ]);
 export type SceneInput = z.input<typeof sceneInputSchema>;
+
+const rectSchema = z.object({
+  x: num.min(-1e6).max(1e6),
+  y: num.min(-1e6).max(1e6),
+  w: num.positive().max(1e6),
+  h: num.positive().max(1e6),
+});
+
+export const rtcDataSchema = z.object({
+  kind: z.enum(['want', 'offer', 'answer', 'bye']),
+  sdp: z.string().max(200000).optional(),
+});
+export type RtcData = z.infer<typeof rtcDataSchema>;
 
 const helloSchema = z.discriminatedUnion('role', [
   z.object({
@@ -77,6 +104,8 @@ const helloSchema = z.discriminatedUnion('role', [
     nodeId: z.string().min(1).max(64),
     displayKey: z.string().min(1).max(64),
     viewport: viewportSchema,
+    /** Optional friendly name for a PC that joins for the first time (`?name=`). */
+    name: str(60).optional(),
   }),
   z.object({ type: z.literal('hello'), role: z.literal('control'), token: z.string().max(200).optional() }),
 ]);
@@ -109,13 +138,34 @@ const commandSchema = z.discriminatedUnion('type', [
   }),
   z.object({ type: z.literal('display.remove'), displayId: z.string().max(200) }),
   z.object({ type: z.literal('node.autoArrange'), nodeId: z.string().max(64) }),
-  z.object({ type: z.literal('scene.set'), scene: sceneInputSchema }),
+  /** Without zoneId: the whole-wall background. */
+  z.object({ type: z.literal('scene.set'), scene: sceneInputSchema, zoneId: id.optional() }),
   z.object({
     type: z.literal('video.control'),
     action: z.enum(['play', 'pause', 'seek', 'restart']),
     position: num.min(0).optional(),
+    zoneId: id.optional(),
   }),
-  z.object({ type: z.literal('video.audio'), displayId: z.string().max(200).nullable() }),
+  z.object({ type: z.literal('video.audio'), displayId: displayRef.nullable(), zoneId: id.optional() }),
+  z.object({ type: z.literal('web.reload'), zoneId: id.optional() }),
+  z.object({ type: z.literal('zone.add'), rect: rectSchema, name: str(60).optional() }),
+  z.object({
+    type: z.literal('zone.update'),
+    zoneId: id,
+    patch: rectSchema.extend({ name: str(60) }).partial(),
+  }),
+  z.object({ type: z.literal('zone.remove'), zoneId: id }),
+  z.object({ type: z.literal('zone.order'), zoneId: id, to: z.enum(['front', 'back']) }),
+  z.object({ type: z.literal('zone.clear') }),
+  z.object({ type: z.literal('preset.save'), name: str(60), presetId: id.optional() }),
+  z.object({ type: z.literal('preset.load'), presetId: id }),
+  z.object({ type: z.literal('preset.remove'), presetId: id }),
+  z.object({ type: z.literal('share.start'), shareId: id, label: str(80) }),
+  z.object({ type: z.literal('share.stop'), shareId: id }),
+  /** WebRTC signalling, relayed to one connection. */
+  z.object({ type: z.literal('rtc'), to: id, shareId: id, data: rtcDataSchema }),
+  /** Put the screen now shown in `displayId` into the saved slot `toId` (null: make it a new screen). */
+  z.object({ type: z.literal('display.reassign'), displayId: displayRef, toId: displayRef.nullable() }),
   z.object({ type: z.literal('identify') }),
   z.object({ type: z.literal('wall.rename'), name: str(80) }),
   z.object({ type: z.literal('calibrate'), round: num.int().min(0).max(20).nullable() }),
@@ -132,8 +182,9 @@ export type ClientMessage = z.input<typeof clientMessageSchema>;
 export type ParsedClientMessage = z.output<typeof clientMessageSchema>;
 
 export type ServerMessage =
-  | { type: 'welcome'; role: 'screen' | 'control'; displayId?: string; serverTime: number; state: WallState }
+  | { type: 'welcome'; role: 'screen' | 'control'; displayId?: string; connId: string; serverTime: number; state: WallState }
   | { type: 'state'; state: WallState }
   | { type: 'pong'; t0: number; t1: number }
   | { type: 'identify'; until: number }
+  | { type: 'rtc'; from: string; shareId: string; data: RtcData }
   | { type: 'error'; message: string; fatal?: boolean };

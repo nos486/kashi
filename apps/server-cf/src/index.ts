@@ -34,6 +34,20 @@ export interface Env {
   MEDIA?: R2Bucket;
   ALLOWED_ORIGINS?: string;
   MAX_UPLOAD_MB?: string;
+  /** WebRTC ICE servers as JSON (STUN/TURN for screen sharing across networks). */
+  ICE_SERVERS?: string;
+}
+
+const DEFAULT_ICE = [{ urls: 'stun:stun.cloudflare.com:3478' }];
+
+function iceServers(env: Env): unknown[] {
+  if (!env.ICE_SERVERS) return DEFAULT_ICE;
+  try {
+    const v = JSON.parse(env.ICE_SERVERS);
+    return Array.isArray(v) ? v : DEFAULT_ICE;
+  } catch {
+    return DEFAULT_ICE;
+  }
 }
 
 const VERSION = '0.1.0';
@@ -72,7 +86,7 @@ async function route(req: Request, env: Env, url: URL): Promise<Response> {
   const unauthorized = () => json({ error: 'Please log in' }, 401);
 
   if (path === '/' || path === '/api/info') {
-    return json({ name: 'kashi', mode: 'cloud', version: VERSION, uploads: !!env.MEDIA, maxUploadMb, lanUrls: [] });
+    return json({ name: 'kashi', mode: 'cloud', version: VERSION, uploads: !!env.MEDIA, maxUploadMb, lanUrls: [], iceServers: iceServers(env) });
   }
 
   // ---- account
@@ -263,7 +277,8 @@ export class WallRoom extends DurableObject<Env> {
 
   private connOf(ws: WebSocket): Conn {
     const a = (ws.deserializeAttachment() ?? { id: 'unknown', role: 'pending' }) as Attachment;
-    return { id: a.id, meta: { role: a.role, displayId: a.displayId, admin: a.admin } };
+    const { id, ...meta } = a;
+    return { id, meta };
   }
 
   private socketOf(conn: Conn): WebSocket | undefined {
