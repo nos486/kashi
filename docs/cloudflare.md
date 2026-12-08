@@ -28,9 +28,12 @@ Settings live in `apps/server-cf/wrangler.jsonc`:
   `[{"urls":"turn:turn.cloudflare.com:3478","username":"…","credential":"…"}]`. Pages are served over https, so
   sharing works from any computer.
 
-### Optional: uploads with R2
+### Uploads (optional R2)
 
-Without R2, image and video can still be shown from any public URL. To allow uploads:
+Uploading images and videos from the control panel works without any setup: files are stored in the wall's own
+Durable Object (in 1 MB pieces) and deleted with the wall. Uploads are limited by `MAX_UPLOAD_MB` (and by the Workers
+request limit of 100 MB on the free plan); Durable Object storage counts toward your account's storage quota. For many or
+big files an R2 bucket is cheaper. To use one:
 
 ```bash
 npx wrangler r2 bucket create kashi-media

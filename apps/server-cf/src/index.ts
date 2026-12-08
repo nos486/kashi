@@ -87,7 +87,7 @@ async function route(req: Request, env: Env, url: URL): Promise<Response> {
   const unauthorized = () => json({ error: 'Please log in' }, 401);
 
   if (path === '/' || path === '/api/info') {
-    return json({ name: 'kashi', mode: 'cloud', version: VERSION, uploads: !!env.MEDIA, maxUploadMb, lanUrls: [], iceServers: iceServers(env) });
+    return json({ name: 'kashi', mode: 'cloud', version: VERSION, uploads: true, maxUploadMb, lanUrls: [], iceServers: iceServers(env) });
   }
 
   if (path === '/api/embed-check' && req.method === 'GET') {
@@ -179,23 +179,39 @@ async function route(req: Request, env: Env, url: URL): Promise<Response> {
       return existed ? json({ ok: true }) : json({ error: 'Wall not found' }, 404);
     }
     if (wall[2] && req.method === 'POST') {
-      if (!env.MEDIA) return json({ error: 'Uploads are not enabled on this server. Use a URL instead.' }, 501);
       if (!(await isAdmin()) && !(await room.checkToken(req.headers.get('x-kashi-token') ?? ''))) return unauthorized();
       const type = (req.headers.get('content-type') ?? '').split(';')[0].trim();
       const ext = UPLOAD_TYPES[type];
       if (!ext) return json({ error: `Unsupported file type: ${type || 'unknown'}` }, 415);
       const size = Number(req.headers.get('content-length') ?? 0);
       if (!size || size > maxUploadMb * 1024 * 1024) return json({ error: `File must be smaller than ${maxUploadMb} MB` }, 413);
-      const key = `${code}/${randomId(12)}${ext}`;
-      await env.MEDIA.put(key, req.body, { httpMetadata: { contentType: type } });
+      const name = `${randomId(12)}${ext}`;
+      const key = `${code}/${name}`;
+      if (env.MEDIA) {
+        await env.MEDIA.put(key, req.body, { httpMetadata: { contentType: type } });
+      } else {
+        // No R2 bucket: keep the file in the wall's own Durable Object storage.
+        const res = await room.fetch(`https://wall/__media/${name}`, { method: 'PUT', body: req.body, headers: { 'content-type': type, 'content-length': String(size) } });
+        if (!res.ok) return json({ error: (await res.json<{ error?: string }>().catch(() => ({}) as { error?: string })).error ?? 'Upload failed' }, res.status);
+      }
       return json({ url: `${url.origin}/media/${key}`, size }, 200);
     }
     return json({ error: 'Method not allowed' }, 405);
   }
 
   if (path.startsWith('/media/') && (req.method === 'GET' || req.method === 'HEAD')) {
-    if (!env.MEDIA) return json({ error: 'Not found' }, 404);
-    return serveMedia(req, env.MEDIA, path.slice('/media/'.length));
+    const key = path.slice('/media/'.length);
+    if (env.MEDIA) {
+      const res = await serveMedia(req, env.MEDIA, key);
+      if (res.status !== 404) return res;
+    }
+    // Files uploaded without R2 live in the wall's Durable Object.
+    const m = key.match(/^([A-Za-z0-9]+)\/([A-Za-z0-9]+\.[a-z0-9]+)$/);
+    if (!m || !isValidCode(m[1])) return json({ error: 'Not found' }, 404);
+    const headers = new Headers();
+    const range = req.headers.get('range');
+    if (range) headers.set('range', range);
+    return stub(env, m[1]).fetch(`https://wall/__media/${m[2]}`, { method: req.method, headers });
   }
 
   return json({ error: 'Not found' }, 404);
@@ -250,6 +266,14 @@ async function serveMedia(req: Request, bucket: R2Bucket, key: string): Promise<
 
 // ---------------------------------------------------------------- durable object
 
+const MEDIA_CHUNK = 1024 * 1024;
+
+interface MediaMeta {
+  type: string;
+  size: number;
+  chunks: number;
+}
+
 interface Attachment extends ConnMeta {
   id: string;
 }
@@ -298,6 +322,90 @@ export class WallRoom extends DurableObject<Env> {
     return this.ctx.getWebSockets(conn.id)[0];
   }
 
+  // ---- uploaded files (when there is no R2 bucket)
+  // Stored in chunks, because one storage value is limited to 2 MB.
+
+  private async media(req: Request, name: string): Promise<Response> {
+    if (req.method === 'PUT') {
+      if (!(await this.ctx.storage.get('wall'))) return json({ error: 'Wall not found' }, 404);
+      const type = req.headers.get('content-type') ?? 'application/octet-stream';
+      const reader = req.body!.getReader();
+      let buf = new Uint8Array(MEDIA_CHUNK);
+      let fill = 0;
+      let chunks = 0;
+      let size = 0;
+      const flush = async () => {
+        if (!fill) return;
+        await this.ctx.storage.put(`media:${name}:${chunks++}`, buf.slice(0, fill));
+        fill = 0;
+      };
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        let off = 0;
+        size += value.length;
+        while (off < value.length) {
+          const n = Math.min(MEDIA_CHUNK - fill, value.length - off);
+          buf.set(value.subarray(off, off + n), fill);
+          fill += n;
+          off += n;
+          if (fill === MEDIA_CHUNK) {
+            await flush();
+            buf = new Uint8Array(MEDIA_CHUNK);
+          }
+        }
+      }
+      await flush();
+      await this.ctx.storage.put(`mediameta:${name}`, { type, size, chunks } satisfies MediaMeta);
+      return json({ ok: true, size });
+    }
+
+    const meta = await this.ctx.storage.get<MediaMeta>(`mediameta:${name}`);
+    if (!meta) return json({ error: 'Not found' }, 404);
+    const headers = new Headers({
+      'content-type': meta.type,
+      'accept-ranges': 'bytes',
+      'cache-control': 'public, max-age=31536000, immutable',
+    });
+    let start = 0;
+    let end = meta.size - 1;
+    let status = 200;
+    const range = req.headers.get('range')?.match(/^bytes=(\d*)-(\d*)$/);
+    if (range && meta.size > 0) {
+      if (range[1] === '') {
+        start = Math.max(0, meta.size - Number(range[2]));
+      } else {
+        start = Number(range[1]);
+        if (range[2] !== '') end = Math.min(end, Number(range[2]));
+      }
+      if (start > end || start >= meta.size) {
+        return new Response(null, { status: 416, headers: { 'content-range': `bytes */${meta.size}` } });
+      }
+      status = 206;
+      headers.set('content-range', `bytes ${start}-${end}/${meta.size}`);
+    }
+    headers.set('content-length', String(end - start + 1));
+    if (req.method === 'HEAD') return new Response(null, { status, headers });
+    const storage = this.ctx.storage;
+    let pos = start;
+    const body = new ReadableStream<Uint8Array>({
+      async pull(ctrl) {
+        if (pos > end) return ctrl.close();
+        const i = Math.floor(pos / MEDIA_CHUNK);
+        const chunk = await storage.get<Uint8Array>(`media:${name}:${i}`);
+        if (!chunk) return ctrl.close();
+        const from = pos - i * MEDIA_CHUNK;
+        const to = Math.min(chunk.length, end - i * MEDIA_CHUNK + 1);
+        ctrl.enqueue(new Uint8Array(chunk.subarray(from, to)));
+        pos = i * MEDIA_CHUNK + to;
+      },
+    });
+    // A fixed-length stream keeps the Content-Length header, which video players like.
+    const fixed = new FixedLengthStream(end - start + 1);
+    void body.pipeTo(fixed.writable);
+    return new Response(fixed.readable, { status, headers });
+  }
+
   // ---- RPC from the Worker
 
   async init(code: string, name: string, token: string): Promise<boolean> {
@@ -335,6 +443,8 @@ export class WallRoom extends DurableObject<Env> {
   // ---- WebSockets
 
   async fetch(req: Request): Promise<Response> {
+    const mediaPath = new URL(req.url).pathname.match(/^\/__media\/([A-Za-z0-9]+\.[a-z0-9]+)$/);
+    if (mediaPath) return this.media(req, mediaPath[1]);
     const room = await this.load();
     if (!room) return json({ error: 'Wall not found' }, 404);
     const pair = new WebSocketPair();
