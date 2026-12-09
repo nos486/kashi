@@ -285,3 +285,20 @@ describe('server browser', () => {
     expect(r.sent.at(-1)?.[1]).toMatchObject({ type: 'error' });
   });
 });
+
+describe('several windows on one PC', () => {
+  it('gives every open window its own screen, and a reloaded window its old one', () => {
+    const r = makeRoom();
+    const w1 = r.screen('w1', 'pc', 'm0x0', vp({ innerW: 900, innerH: 600, fullscreen: false }));
+    const w2 = r.screen('w2', 'pc', 'm0x0', vp({ innerW: 700, innerH: 500, fullscreen: false }));
+    const w3 = r.screen('w3', 'pc', 'm0x0');
+    expect([w1, w2, w3].map((c) => c.meta.displayId)).toEqual(['pc:m0x0', 'pc:m0x0-2', 'pc:m0x0-3']);
+    expect(r.sent.find(([id, m]) => id === 'w2' && m.type === 'welcome')?.[1]).toMatchObject({ displayKey: 'm0x0-2' });
+    expect(r.room.state.displays['pc:m0x0-2'].viewport?.innerW).toBe(700);
+    // The second window reloads and asks for the key it was given.
+    r.close(w2);
+    const again = r.screen('w2b', 'pc', 'm0x0-2');
+    expect(again.meta.displayId).toBe('pc:m0x0-2');
+    expect(Object.keys(r.room.state.displays)).toHaveLength(3);
+  });
+});
