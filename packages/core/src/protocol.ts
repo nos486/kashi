@@ -217,7 +217,7 @@ export type ClientMessage = z.input<typeof clientMessageSchema>;
 export type ParsedClientMessage = z.output<typeof clientMessageSchema>;
 
 export type ServerMessage =
-  | { type: 'welcome'; role: 'screen' | 'control'; displayId?: string; connId: string; serverTime: number; state: WallState }
+  | { type: 'welcome'; role: 'screen' | 'control'; displayId?: string; displayKey?: string; connId: string; serverTime: number; state: WallState }
   | { type: 'state'; state: WallState }
   | { type: 'pong'; t0: number; t1: number }
   | { type: 'identify'; until: number }

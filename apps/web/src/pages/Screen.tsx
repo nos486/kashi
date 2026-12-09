@@ -29,11 +29,17 @@ export function Screen({ code }: { code: string }) {
   const [screens, setScreens] = useState<ScreenDetailed[] | null>(null);
   const vpRef = useRef<Viewport>(measureViewport());
   const node = useRef(nodeId()).current;
-  const key = useRef(displayKey()).current;
+  const keyRef = useRef(displayKey());
 
   const pcName = params.get('name')?.slice(0, 60) || undefined;
-  const wall = useWall(code, () => ({ type: 'hello', role: 'screen', nodeId: node, displayKey: key, viewport: vpRef.current, name: pcName }));
+  const wall = useWall(code, () => ({ type: 'hello', role: 'screen', nodeId: node, displayKey: keyRef.current, viewport: vpRef.current, name: pcName }));
   const hub = useShareHub(wall);
+  // Keep the key the server gave this window, so a reload or reconnect lands on the same screen.
+  useEffect(() => {
+    if (!wall.displayKey || wall.displayKey === keyRef.current) return;
+    keyRef.current = wall.displayKey;
+    sessionStorage.setItem('kashi.displayKey', wall.displayKey);
+  }, [wall.displayKey]);
   const { state, send, clock, displayId, status } = wall;
   const [notFound, setNotFound] = useState(false);
   useEffect(() => {
@@ -146,7 +152,7 @@ export function Screen({ code }: { code: string }) {
             {node_?.name} · {vpRef.current.screenW}×{vpRef.current.screenH}
             {vpRef.current.dpr !== 1 ? ` @${vpRef.current.dpr}x` : ''}
           </div>
-          <div className="identify-id">ID {node}:{key}</div>
+          <div className="identify-id">ID {node}:{keyRef.current}</div>
         </div>
       )}
 

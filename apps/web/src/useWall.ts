@@ -13,6 +13,8 @@ export interface WallConnection {
   fatal: boolean;
   clock: ClockSync;
   displayId: string | null;
+  /** The window key the server gave this screen (may be numbered when several windows share a monitor). */
+  displayKey: string | null;
   /** This socket's id on the server (changes on every reconnect). */
   connId: string | null;
   identifyUntil: number;
@@ -36,6 +38,7 @@ export function useWall(code: string, hello: () => ClientMessage | null, opts: {
   const [displayId, setDisplayId] = useState<string | null>(null);
   const [identifyUntil, setIdentifyUntil] = useState(0);
   const [connId, setConnId] = useState<string | null>(null);
+  const [displayKey, setDisplayKey] = useState<string | null>(null);
   const rtcListeners = useRef(new Set<(msg: RtcMessage) => void>()).current;
   const clock = useRef(new ClockSync()).current;
   const wsRef = useRef<WebSocket | null>(null);
@@ -74,6 +77,7 @@ export function useWall(code: string, hello: () => ClientMessage | null, opts: {
             if (!clock.synced) clock.add(t2, msg.serverTime, t2);
             setDisplayId(msg.displayId ?? null);
             setConnId(msg.connId ?? null);
+            if (msg.displayKey) setDisplayKey(msg.displayKey);
             setState(msg.state);
             setStatus('open');
             setError(null);
@@ -135,5 +139,5 @@ export function useWall(code: string, hello: () => ClientMessage | null, opts: {
 
   const buffered = useCallback(() => wsRef.current?.bufferedAmount ?? 0, []);
 
-  return { state, status, error, fatal, clock, displayId, connId, identifyUntil, send, onRtc, buffered };
+  return { state, status, error, fatal, clock, displayId, displayKey, connId, identifyUntil, send, onRtc, buffered };
 }

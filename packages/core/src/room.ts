@@ -176,14 +176,17 @@ export class Room {
         this.host.setMeta(conn, conn.meta);
         return this.host.send(conn, { type: 'welcome', role: 'control', connId: conn.id, serverTime: now, state: this.state });
       }
-      const origin = `${msg.nodeId}:${msg.displayKey}`;
-      const displayId = this.registerScreen(msg.nodeId, msg.displayKey, msg.viewport, msg.name);
+      // Every browser window is its own screen. Two windows that report the same key (same
+      // browser, same monitor) get numbered keys; the window keeps its key for reloads.
+      const displayKey = this.freeKey(msg.nodeId, msg.displayKey, conn.id);
+      const origin = `${msg.nodeId}:${displayKey}`;
+      const displayId = this.registerScreen(msg.nodeId, displayKey, msg.viewport, msg.name);
       if (!displayId) {
         return this.host.send(conn, { type: 'error', message: `This wall already has ${MAX_DISPLAYS} screens`, fatal: true });
       }
       conn.meta = { role: 'screen', displayId, origin, admin: conn.meta.admin };
       this.host.setMeta(conn, conn.meta);
-      this.host.send(conn, { type: 'welcome', role: 'screen', displayId, connId: conn.id, serverTime: now, state: this.state });
+      this.host.send(conn, { type: 'welcome', role: 'screen', displayId, displayKey, connId: conn.id, serverTime: now, state: this.state });
       this.refreshOnline();
       return;
     }
@@ -460,6 +463,24 @@ export class Room {
       default:
         return input;
     }
+  }
+
+  /** `key`, or `key-2`, `key-3`… if another open window already shows that screen. */
+  private freeKey(nodeId: string, key: string, connId: string): string {
+    const taken = new Set(
+      this.host
+        .connections()
+        .filter((c) => c.id !== connId && c.meta.role === 'screen')
+        .flatMap((c) => [c.meta.origin, c.meta.displayId]),
+    );
+    const base = key.replace(/-\d+$/, '');
+    const free = (k: string) => {
+      const origin = `${nodeId}:${k}`;
+      return !taken.has(origin) && !taken.has(this.state.aliases[origin] ?? origin);
+    };
+    if (free(key)) return key;
+    for (let i = 2; i < 100; i++) if (free(`${base}-${i}`)) return `${base}-${i}`;
+    return key;
   }
 
   private zone(id: string): Zone | undefined {
